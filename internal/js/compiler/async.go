@@ -267,12 +267,136 @@ func lowerAsyncStatements(statements []ast.Statement, span lexer.Span, nextTempo
 			}
 			return []ast.Statement{asyncReturn(statement.Span(), lowered)}, nil
 		}
+	case *ast.BlockStatement:
+		if statementContainsAwait(statement) {
+			if len(rest) == 0 {
+				blockBody, err := lowerAsyncStatements(statement.Body, statement.Span(), nextTemporary)
+				if err != nil {
+					return nil, err
+				}
+				return []ast.Statement{asyncReturn(statement.Span(), asyncStatementIIFE(statement.Span(), blockBody))}, nil
+			}
+			if !statementContainsReturn(statement) {
+				blockBody, err := lowerAsyncStatements(statement.Body, statement.Span(), nextTemporary)
+				if err != nil {
+					return nil, err
+				}
+				continuation, err := lowerAsyncStatements(rest, span, nextTemporary)
+				if err != nil {
+					return nil, err
+				}
+				chained := asyncThen(statement.Span(), asyncStatementIIFE(statement.Span(), blockBody), &ast.ArrowFunctionExpression{
+					Base: ast.Base{Range: statement.Span()},
+					Body: &ast.BlockStatement{Base: ast.Base{Range: statement.Span()}, Body: continuation},
+				})
+				return []ast.Statement{asyncReturn(statement.Span(), chained)}, nil
+			}
+			returnedName := fmt.Sprintf("\x00gossamer.async.blkret.%d", *nextTemporary)
+			*nextTemporary++
+			returnedIdent := &ast.Identifier{Base: ast.Base{Range: statement.Span()}, Name: returnedName}
+			returnedDecl := &ast.VariableDeclaration{
+				Base: ast.Base{Range: statement.Span()}, Kind: ast.VariableLet,
+				Declarations: []*ast.VariableDeclarator{{
+					Base: ast.Base{Range: statement.Span()}, Name: returnedIdent,
+					Init: &ast.BoolLiteral{Base: ast.Base{Range: statement.Span()}, Value: false},
+				}},
+			}
+			rewritten := rewriteAsyncTryReturnsInSlice(statement.Body, returnedIdent, nextTemporary)
+			blockBody, err := lowerAsyncStatements(rewritten, statement.Span(), nextTemporary)
+			if err != nil {
+				return nil, err
+			}
+			continuation, err := lowerAsyncStatements(rest, span, nextTemporary)
+			if err != nil {
+				return nil, err
+			}
+			valName := fmt.Sprintf("\x00gossamer.async.blkval.%d", *nextTemporary)
+			*nextTemporary++
+			valIdent := &ast.Identifier{Base: ast.Base{Range: statement.Span()}, Name: valName}
+			afterBody := append([]ast.Statement{&ast.IfStatement{
+				Base:       ast.Base{Range: statement.Span()},
+				Test:       returnedIdent,
+				Consequent: asyncReturn(statement.Span(), asyncPromiseResolve(statement.Span(), valIdent)),
+			}}, continuation...)
+			chained := asyncThen(statement.Span(), asyncStatementIIFE(statement.Span(), blockBody), &ast.ArrowFunctionExpression{
+				Base:       ast.Base{Range: statement.Span()},
+				Parameters: []*ast.Identifier{valIdent},
+				Body:       &ast.BlockStatement{Base: ast.Base{Range: statement.Span()}, Body: afterBody},
+			})
+			return []ast.Statement{returnedDecl, asyncReturn(statement.Span(), chained)}, nil
+		}
 	case *ast.SwitchStatement:
 		if statementContainsAwait(statement) {
+			hasAwaitCaseTest := false
 			for _, item := range statement.Cases {
 				if containsAwait(item.Test) {
-					return nil, fmt.Errorf("await in switch case test is not supported yet")
+					hasAwaitCaseTest = true
+					break
 				}
+			}
+			if hasAwaitCaseTest {
+				discName := fmt.Sprintf("\x00gossamer.async.sw.%d", *nextTemporary)
+				*nextTemporary++
+				discIdent := &ast.Identifier{Base: ast.Base{Range: statement.Span()}, Name: discName}
+				discDecl := &ast.VariableDeclaration{
+					Base: ast.Base{Range: statement.Span()}, Kind: ast.VariableConst,
+					Declarations: []*ast.VariableDeclarator{{Base: ast.Base{Range: statement.Span()}, Name: discIdent, Init: statement.Discriminant}},
+				}
+				joinDecl, branchRest, err := lowerAsyncSharedContinuation(rest, span, nextTemporary)
+				if err != nil {
+					return nil, err
+				}
+				buildCaseBlock := func(index int) *ast.BlockStatement {
+					input := make([]ast.Statement, 0)
+					for cursor := index; cursor < len(statement.Cases); cursor++ {
+						input = append(input, statement.Cases[cursor].Consequent...)
+						if switchCaseTerminates(statement.Cases[cursor].Consequent) {
+							break
+						}
+					}
+					input = rewriteAsyncSwitchBreaks(input, branchRest)
+					input = append(input, branchRest...)
+					return &ast.BlockStatement{Base: statement.Cases[index].Base, Body: input}
+				}
+				var chain ast.Statement
+				defaultIdx := -1
+				for i, item := range statement.Cases {
+					if item.Test == nil {
+						defaultIdx = i
+						break
+					}
+				}
+				if defaultIdx >= 0 {
+					chain = buildCaseBlock(defaultIdx)
+				} else if len(branchRest) > 0 {
+					chain = &ast.BlockStatement{Base: statement.Base, Body: branchRest}
+				}
+				for i := len(statement.Cases) - 1; i >= 0; i-- {
+					item := statement.Cases[i]
+					if item.Test == nil {
+						continue
+					}
+					chain = &ast.IfStatement{
+						Base: item.Base,
+						Test: &ast.BinaryExpression{
+							Base: item.Base, Operator: lexer.StrictEqual,
+							Left: discIdent, Right: item.Test,
+						},
+						Consequent: buildCaseBlock(i),
+						Alternate:  chain,
+					}
+				}
+				stmts := make([]ast.Statement, 0, 3)
+				if joinDecl != nil {
+					stmts = append(stmts, joinDecl)
+				}
+				stmts = append(stmts, discDecl)
+				if chain != nil {
+					stmts = append(stmts, chain)
+				} else {
+					stmts = append(stmts, branchRest...)
+				}
+				return lowerAsyncStatements(stmts, span, nextTemporary)
 			}
 			var switchErr error
 			lowered, err := lowerAwaitExpression(statement.Discriminant, func(discriminant ast.Expression) ast.Expression {
@@ -325,7 +449,21 @@ func lowerAsyncStatements(statements []ast.Statement, span lexer.Span, nextTempo
 	case *ast.ForInStatement:
 		if statementContainsAwait(statement) {
 			if containsAwait(statement.Right) {
-				return nil, fmt.Errorf("await in for-in/of iterable is not supported yet")
+				rightName := fmt.Sprintf("\x00gossamer.async.iter.%d", *nextTemporary)
+				*nextTemporary++
+				rightIdent := &ast.Identifier{Base: ast.Base{Range: statement.Right.Span()}, Name: rightName}
+				rightDecl := &ast.VariableDeclaration{
+					Base: ast.Base{Range: statement.Right.Span()}, Kind: ast.VariableConst,
+					Declarations: []*ast.VariableDeclarator{{Base: ast.Base{Range: statement.Right.Span()}, Name: rightIdent, Init: statement.Right}},
+				}
+				rewrittenLoop := &ast.ForInStatement{
+					Base: statement.Base, LeftDeclaration: statement.LeftDeclaration, LeftExpression: statement.LeftExpression,
+					Right: rightIdent, Body: statement.Body, Of: statement.Of, Await: statement.Await,
+				}
+				return lowerAsyncStatements(append([]ast.Statement{rightDecl, rewrittenLoop}, rest...), span, nextTemporary)
+			}
+			if statement.Await || (statement.Of && statementContainsReturn(statement.Body)) {
+				return lowerAsyncForOfViaIterator(statement, rest, span, nextTemporary)
 			}
 			chainName := fmt.Sprintf("\x00gossamer.async.loop.%d", *nextTemporary)
 			*nextTemporary++
@@ -727,8 +865,10 @@ func statementContainsAwait(statement ast.Statement) bool {
 		return statementContainsAwait(statement.InitDeclaration) || containsAwait(statement.InitExpression) ||
 			containsAwait(statement.Test) || containsAwait(statement.Update) || statementContainsAwait(statement.Body)
 	case *ast.ForInStatement:
-		return statementContainsAwait(statement.LeftDeclaration) || containsAwait(statement.LeftExpression) ||
+		return statement.Await || statementContainsAwait(statement.LeftDeclaration) || containsAwait(statement.LeftExpression) ||
 			containsAwait(statement.Right) || statementContainsAwait(statement.Body)
+	case *ast.LabeledStatement:
+		return statementContainsAwait(statement.Body)
 	case *ast.TryStatement:
 		if statementContainsAwait(statement.Body) || statement.Finalizer != nil && statementContainsAwait(statement.Finalizer) {
 			return true
@@ -770,6 +910,8 @@ func statementContainsReturn(statement ast.Statement) bool {
 	case *ast.ForStatement:
 		return statementContainsReturn(statement.Body)
 	case *ast.ForInStatement:
+		return statementContainsReturn(statement.Body)
+	case *ast.LabeledStatement:
 		return statementContainsReturn(statement.Body)
 	case *ast.TryStatement:
 		if statementContainsReturn(statement.Body) || statement.Finalizer != nil && statementContainsReturn(statement.Finalizer) {
@@ -835,7 +977,7 @@ func rewriteAsyncTryReturns(statement ast.Statement, returned *ast.Identifier, n
 	case *ast.ForInStatement:
 		return &ast.ForInStatement{
 			Base: statement.Base, LeftDeclaration: statement.LeftDeclaration, LeftExpression: statement.LeftExpression,
-			Right: statement.Right, Of: statement.Of,
+			Right: statement.Right, Of: statement.Of, Await: statement.Await,
 			Body: rewriteAsyncTryReturns(statement.Body, returned, nextTemporary),
 		}
 	case *ast.LabeledStatement:
@@ -997,37 +1139,110 @@ func lowerAwaitExpression(expression ast.Expression, continuation awaitContinuat
 		if !containsAwait(expression) {
 			return continuation(expression), nil
 		}
-		return lowerAwaitExpression(expression.Object, func(object ast.Expression) ast.Expression {
-			member := &ast.MemberExpression{Base: expression.Base, Object: object, Property: expression.Property, Computed: expression.Computed}
-			return continuation(member)
+		var propErr error
+		lowered, err := lowerAwaitExpression(expression.Object, func(object ast.Expression) ast.Expression {
+			if !expression.Computed || !containsAwait(expression.Property) {
+				member := &ast.MemberExpression{Base: expression.Base, Object: object, Property: expression.Property, Computed: expression.Computed, Optional: expression.Optional}
+				return continuation(member)
+			}
+			objName := fmt.Sprintf("\x00gossamer.async.obj.%d", *nextTemporary)
+			*nextTemporary++
+			objIdent := &ast.Identifier{Base: ast.Base{Range: expression.Object.Span()}, Name: objName}
+			inner, err := lowerAwaitExpression(expression.Property, func(prop ast.Expression) ast.Expression {
+				member := &ast.MemberExpression{Base: expression.Base, Object: objIdent, Property: prop, Computed: true, Optional: expression.Optional}
+				return continuation(member)
+			}, nextTemporary)
+			if err != nil {
+				propErr = err
+				return nil
+			}
+			return asyncBindValue(expression.Span(), objIdent, object, inner)
 		}, nextTemporary)
+		if err != nil {
+			return nil, err
+		}
+		if propErr != nil {
+			return nil, propErr
+		}
+		return lowered, nil
 	case *ast.CallExpression:
 		if !containsAwait(expression) {
 			return continuation(expression), nil
 		}
-		return lowerAwaitExpression(expression.Callee, func(callee ast.Expression) ast.Expression {
+		argsHaveAwait := false
+		for _, a := range expression.Arguments {
+			if containsAwait(a) {
+				argsHaveAwait = true
+				break
+			}
+		}
+		var callErr error
+		lowerArgs := func(callee ast.Expression) ast.Expression {
 			arguments := make([]ast.Expression, len(expression.Arguments))
 			var lowerArgument func(int) ast.Expression
 			lowerArgument = func(index int) ast.Expression {
 				if index == len(expression.Arguments) {
-					return continuation(&ast.CallExpression{Base: expression.Base, Callee: callee, Arguments: arguments})
+					return continuation(&ast.CallExpression{Base: expression.Base, Callee: callee, Arguments: arguments, Optional: expression.Optional})
 				}
 				lowered, err := lowerAwaitExpression(expression.Arguments[index], func(value ast.Expression) ast.Expression {
 					arguments[index] = value
 					return lowerArgument(index + 1)
 				}, nextTemporary)
 				if err != nil {
+					callErr = err
 					return nil
 				}
 				return lowered
 			}
 			return lowerArgument(0)
-		}, nextTemporary)
+		}
+		if mem, ok := expression.Callee.(*ast.MemberExpression); ok && argsHaveAwait {
+			lowered, err := lowerAwaitExpression(mem.Object, func(obj ast.Expression) ast.Expression {
+				objName := fmt.Sprintf("\x00gossamer.async.recv.%d", *nextTemporary)
+				*nextTemporary++
+				objIdent := &ast.Identifier{Base: ast.Base{Range: mem.Object.Span()}, Name: objName}
+				finishWithProp := func(prop ast.Expression) ast.Expression {
+					callee := &ast.MemberExpression{Base: mem.Base, Object: objIdent, Property: prop, Computed: mem.Computed, Optional: mem.Optional}
+					return asyncBindValue(expression.Span(), objIdent, obj, lowerArgs(callee))
+				}
+				if mem.Computed {
+					inner, err := lowerAwaitExpression(mem.Property, func(prop ast.Expression) ast.Expression {
+						propName := fmt.Sprintf("\x00gossamer.async.key.%d", *nextTemporary)
+						*nextTemporary++
+						propIdent := &ast.Identifier{Base: ast.Base{Range: mem.Property.Span()}, Name: propName}
+						callee := &ast.MemberExpression{Base: mem.Base, Object: objIdent, Property: propIdent, Computed: true, Optional: mem.Optional}
+						return asyncBindValue(expression.Span(), propIdent, prop, lowerArgs(callee))
+					}, nextTemporary)
+					if err != nil {
+						callErr = err
+						return nil
+					}
+					return asyncBindValue(expression.Span(), objIdent, obj, inner)
+				}
+				return finishWithProp(mem.Property)
+			}, nextTemporary)
+			if err != nil {
+				return nil, err
+			}
+			if callErr != nil {
+				return nil, callErr
+			}
+			return lowered, nil
+		}
+		lowered, err := lowerAwaitExpression(expression.Callee, lowerArgs, nextTemporary)
+		if err != nil {
+			return nil, err
+		}
+		if callErr != nil {
+			return nil, callErr
+		}
+		return lowered, nil
 	case *ast.NewExpression:
 		if !containsAwait(expression) {
 			return continuation(expression), nil
 		}
-		return lowerAwaitExpression(expression.Callee, func(callee ast.Expression) ast.Expression {
+		var newErr error
+		lowered, err := lowerAwaitExpression(expression.Callee, func(callee ast.Expression) ast.Expression {
 			arguments := make([]ast.Expression, len(expression.Arguments))
 			var lowerArgument func(int) ast.Expression
 			lowerArgument = func(index int) ast.Expression {
@@ -1039,22 +1254,109 @@ func lowerAwaitExpression(expression ast.Expression, continuation awaitContinuat
 					return lowerArgument(index + 1)
 				}, nextTemporary)
 				if err != nil {
+					newErr = err
 					return nil
 				}
 				return lowered
 			}
 			return lowerArgument(0)
 		}, nextTemporary)
+		if err != nil {
+			return nil, err
+		}
+		if newErr != nil {
+			return nil, newErr
+		}
+		return lowered, nil
 	case *ast.BinaryExpression:
 		if !containsAwait(expression) {
 			return continuation(expression), nil
 		}
-		return lowerAwaitExpression(expression.Left, func(left ast.Expression) ast.Expression {
-			lowered, _ := lowerAwaitExpression(expression.Right, func(right ast.Expression) ast.Expression {
-				return continuation(&ast.BinaryExpression{Base: expression.Base, Operator: expression.Operator, Left: left, Right: right})
+		if (expression.Operator == lexer.AndAnd || expression.Operator == lexer.OrOr || expression.Operator == lexer.Nullish) && containsAwait(expression.Right) {
+			var scErr error
+			lowered, err := lowerAwaitExpression(expression.Left, func(left ast.Expression) ast.Expression {
+				leftName := fmt.Sprintf("\x00gossamer.async.sc.%d", *nextTemporary)
+				*nextTemporary++
+				leftIdent := &ast.Identifier{Base: ast.Base{Range: expression.Left.Span()}, Name: leftName}
+				contParamName := fmt.Sprintf("\x00gossamer.async.sck.%d", *nextTemporary)
+				*nextTemporary++
+				contParam := &ast.Identifier{Base: ast.Base{Range: expression.Span()}, Name: contParamName}
+				contFnName := fmt.Sprintf("\x00gossamer.async.scf.%d", *nextTemporary)
+				*nextTemporary++
+				contFnIdent := &ast.Identifier{Base: ast.Base{Range: expression.Span()}, Name: contFnName}
+				invokeCont := func(v ast.Expression) ast.Expression {
+					return &ast.CallExpression{Base: ast.Base{Range: expression.Span()}, Callee: contFnIdent, Arguments: []ast.Expression{v}}
+				}
+				rightLowered, err := lowerAwaitExpression(expression.Right, invokeCont, nextTemporary)
+				if err != nil {
+					scErr = err
+					return nil
+				}
+				var cond ast.Expression
+				switch expression.Operator {
+				case lexer.AndAnd:
+					cond = leftIdent
+				case lexer.OrOr:
+					cond = &ast.UnaryExpression{Base: ast.Base{Range: expression.Span()}, Operator: lexer.Bang, Argument: leftIdent}
+				case lexer.Nullish:
+					cond = &ast.BinaryExpression{
+						Base: ast.Base{Range: expression.Span()}, Operator: lexer.OrOr,
+						Left:  &ast.BinaryExpression{Base: ast.Base{Range: expression.Span()}, Operator: lexer.StrictEqual, Left: leftIdent, Right: &ast.NullLiteral{Base: ast.Base{Range: expression.Span()}}},
+						Right: &ast.BinaryExpression{Base: ast.Base{Range: expression.Span()}, Operator: lexer.StrictEqual, Left: leftIdent, Right: asyncUndefined(expression.Span())},
+					}
+				}
+				body := []ast.Statement{
+					&ast.VariableDeclaration{
+						Base: ast.Base{Range: expression.Span()}, Kind: ast.VariableConst,
+						Declarations: []*ast.VariableDeclarator{
+							{Base: ast.Base{Range: expression.Span()}, Name: leftIdent, Init: left},
+							{
+								Base: ast.Base{Range: expression.Span()}, Name: contFnIdent,
+								Init: &ast.ArrowFunctionExpression{
+									Base: ast.Base{Range: expression.Span()}, Parameters: []*ast.Identifier{contParam},
+									Expression: continuation(contParam),
+								},
+							},
+						},
+					},
+					asyncReturn(expression.Span(), &ast.ConditionalExpression{
+						Base: expression.Base, Test: cond, Consequent: rightLowered, Alternate: invokeCont(leftIdent),
+					}),
+				}
+				return asyncStatementIIFE(expression.Span(), body)
 			}, nextTemporary)
-			return lowered
+			if err != nil {
+				return nil, err
+			}
+			if scErr != nil {
+				return nil, scErr
+			}
+			return lowered, nil
+		}
+		var binErr error
+		lowered, err := lowerAwaitExpression(expression.Left, func(left ast.Expression) ast.Expression {
+			if !containsAwait(expression.Right) {
+				return continuation(&ast.BinaryExpression{Base: expression.Base, Operator: expression.Operator, Left: left, Right: expression.Right})
+			}
+			leftName := fmt.Sprintf("\x00gossamer.async.lhs.%d", *nextTemporary)
+			*nextTemporary++
+			leftIdent := &ast.Identifier{Base: ast.Base{Range: expression.Left.Span()}, Name: leftName}
+			inner, err := lowerAwaitExpression(expression.Right, func(right ast.Expression) ast.Expression {
+				return continuation(&ast.BinaryExpression{Base: expression.Base, Operator: expression.Operator, Left: leftIdent, Right: right})
+			}, nextTemporary)
+			if err != nil {
+				binErr = err
+				return nil
+			}
+			return asyncBindValue(expression.Span(), leftIdent, left, inner)
 		}, nextTemporary)
+		if err != nil {
+			return nil, err
+		}
+		if binErr != nil {
+			return nil, binErr
+		}
+		return lowered, nil
 	case *ast.ConditionalExpression:
 		var branchErr error
 		lowered, err := lowerAwaitExpression(expression.Test, func(test ast.Expression) ast.Expression {
@@ -1080,14 +1382,156 @@ func lowerAwaitExpression(expression ast.Expression, continuation awaitContinuat
 		}
 		return lowered, nil
 	case *ast.AssignmentExpression:
+		finishAssign := func(target ast.Expression) (ast.Expression, error) {
+			if (expression.Operator == lexer.AndAndAssign || expression.Operator == lexer.OrOrAssign || expression.Operator == lexer.NullishAssign) && containsAwait(expression.Right) {
+				curName := fmt.Sprintf("\x00gossamer.async.la.%d", *nextTemporary)
+				*nextTemporary++
+				curIdent := &ast.Identifier{Base: ast.Base{Range: expression.Span()}, Name: curName}
+				contParam := &ast.Identifier{Base: ast.Base{Range: expression.Span()}, Name: fmt.Sprintf("\x00gossamer.async.lak.%d", *nextTemporary)}
+				*nextTemporary++
+				contFn := &ast.Identifier{Base: ast.Base{Range: expression.Span()}, Name: fmt.Sprintf("\x00gossamer.async.laf.%d", *nextTemporary)}
+				*nextTemporary++
+				invokeCont := func(v ast.Expression) ast.Expression {
+					return &ast.CallExpression{Base: ast.Base{Range: expression.Span()}, Callee: contFn, Arguments: []ast.Expression{v}}
+				}
+				rightLowered, err := lowerAwaitExpression(expression.Right, func(r ast.Expression) ast.Expression {
+					return invokeCont(&ast.AssignmentExpression{Base: expression.Base, Operator: lexer.Assign, Left: target, Right: r})
+				}, nextTemporary)
+				if err != nil {
+					return nil, err
+				}
+				var cond ast.Expression
+				switch expression.Operator {
+				case lexer.AndAndAssign:
+					cond = curIdent
+				case lexer.OrOrAssign:
+					cond = &ast.UnaryExpression{Base: ast.Base{Range: expression.Span()}, Operator: lexer.Bang, Argument: curIdent}
+				case lexer.NullishAssign:
+					cond = &ast.BinaryExpression{
+						Base: ast.Base{Range: expression.Span()}, Operator: lexer.OrOr,
+						Left:  &ast.BinaryExpression{Base: ast.Base{Range: expression.Span()}, Operator: lexer.StrictEqual, Left: curIdent, Right: &ast.NullLiteral{Base: ast.Base{Range: expression.Span()}}},
+						Right: &ast.BinaryExpression{Base: ast.Base{Range: expression.Span()}, Operator: lexer.StrictEqual, Left: curIdent, Right: asyncUndefined(expression.Span())},
+					}
+				}
+				return asyncStatementIIFE(expression.Span(), []ast.Statement{
+					&ast.VariableDeclaration{
+						Base: ast.Base{Range: expression.Span()}, Kind: ast.VariableConst,
+						Declarations: []*ast.VariableDeclarator{
+							{Base: ast.Base{Range: expression.Span()}, Name: curIdent, Init: target},
+							{Base: ast.Base{Range: expression.Span()}, Name: contFn, Init: &ast.ArrowFunctionExpression{Base: ast.Base{Range: expression.Span()}, Parameters: []*ast.Identifier{contParam}, Expression: continuation(contParam)}},
+						},
+					},
+					asyncReturn(expression.Span(), &ast.ConditionalExpression{Base: expression.Base, Test: cond, Consequent: rightLowered, Alternate: invokeCont(curIdent)}),
+				}), nil
+			}
+			return lowerAwaitExpression(expression.Right, func(right ast.Expression) ast.Expression {
+				return continuation(&ast.AssignmentExpression{
+					Base: expression.Base, Operator: expression.Operator, Left: target, Right: right,
+				})
+			}, nextTemporary)
+		}
+		if mem, ok := expression.Left.(*ast.MemberExpression); ok && (containsAwait(mem) || containsAwait(expression.Right)) {
+			var assignErr error
+			lowered, err := lowerAwaitExpression(mem.Object, func(obj ast.Expression) ast.Expression {
+				objName := fmt.Sprintf("\x00gossamer.async.aobj.%d", *nextTemporary)
+				*nextTemporary++
+				objIdent := &ast.Identifier{Base: ast.Base{Range: mem.Object.Span()}, Name: objName}
+				if mem.Computed {
+					inner, err := lowerAwaitExpression(mem.Property, func(prop ast.Expression) ast.Expression {
+						propName := fmt.Sprintf("\x00gossamer.async.akey.%d", *nextTemporary)
+						*nextTemporary++
+						propIdent := &ast.Identifier{Base: ast.Base{Range: mem.Property.Span()}, Name: propName}
+						target := &ast.MemberExpression{Base: mem.Base, Object: objIdent, Property: propIdent, Computed: true, Optional: mem.Optional}
+						res, err := finishAssign(target)
+						if err != nil {
+							assignErr = err
+							return nil
+						}
+						return asyncBindValue(expression.Span(), propIdent, prop, res)
+					}, nextTemporary)
+					if err != nil {
+						assignErr = err
+						return nil
+					}
+					return asyncBindValue(expression.Span(), objIdent, obj, inner)
+				}
+				target := &ast.MemberExpression{Base: mem.Base, Object: objIdent, Property: mem.Property, Computed: false, Optional: mem.Optional}
+				res, err := finishAssign(target)
+				if err != nil {
+					assignErr = err
+					return nil
+				}
+				return asyncBindValue(expression.Span(), objIdent, obj, res)
+			}, nextTemporary)
+			if err != nil {
+				return nil, err
+			}
+			if assignErr != nil {
+				return nil, assignErr
+			}
+			return lowered, nil
+		}
 		if containsAwait(expression.Left) {
 			return nil, fmt.Errorf("await in assignment target is not supported yet")
 		}
-		return lowerAwaitExpression(expression.Right, func(right ast.Expression) ast.Expression {
-			return continuation(&ast.AssignmentExpression{
-				Base: expression.Base, Operator: expression.Operator, Left: expression.Left, Right: right,
-			})
-		}, nextTemporary)
+		return finishAssign(expression.Left)
+	case *ast.UpdateExpression:
+		if mem, ok := expression.Argument.(*ast.MemberExpression); ok && containsAwait(mem) {
+			var updErr error
+			lowered, err := lowerAwaitExpression(mem.Object, func(obj ast.Expression) ast.Expression {
+				objIdent := &ast.Identifier{Base: ast.Base{Range: mem.Object.Span()}, Name: fmt.Sprintf("\x00gossamer.async.uobj.%d", *nextTemporary)}
+				*nextTemporary++
+				if mem.Computed {
+					inner, err := lowerAwaitExpression(mem.Property, func(prop ast.Expression) ast.Expression {
+						propIdent := &ast.Identifier{Base: ast.Base{Range: mem.Property.Span()}, Name: fmt.Sprintf("\x00gossamer.async.ukey.%d", *nextTemporary)}
+						*nextTemporary++
+						target := &ast.MemberExpression{Base: mem.Base, Object: objIdent, Property: propIdent, Computed: true, Optional: mem.Optional}
+						return asyncBindValue(expression.Span(), propIdent, prop, continuation(&ast.UpdateExpression{Base: expression.Base, Operator: expression.Operator, Argument: target, Prefix: expression.Prefix}))
+					}, nextTemporary)
+					if err != nil {
+						updErr = err
+						return nil
+					}
+					return asyncBindValue(expression.Span(), objIdent, obj, inner)
+				}
+				target := &ast.MemberExpression{Base: mem.Base, Object: objIdent, Property: mem.Property, Computed: false, Optional: mem.Optional}
+				return asyncBindValue(expression.Span(), objIdent, obj, continuation(&ast.UpdateExpression{Base: expression.Base, Operator: expression.Operator, Argument: target, Prefix: expression.Prefix}))
+			}, nextTemporary)
+			if err != nil {
+				return nil, err
+			}
+			if updErr != nil {
+				return nil, updErr
+			}
+			return lowered, nil
+		}
+		return continuation(expression), nil
+	case *ast.TemplateLiteral:
+		if !containsAwait(expression) {
+			return continuation(expression), nil
+		}
+		substitutions := make([]ast.Expression, len(expression.Expressions))
+		var tplErr error
+		var lowerSub func(int) ast.Expression
+		lowerSub = func(index int) ast.Expression {
+			if index == len(expression.Expressions) {
+				return continuation(&ast.TemplateLiteral{Base: expression.Base, Quasis: expression.Quasis, Expressions: substitutions})
+			}
+			lowered, err := lowerAwaitExpression(expression.Expressions[index], func(value ast.Expression) ast.Expression {
+				substitutions[index] = value
+				return lowerSub(index + 1)
+			}, nextTemporary)
+			if err != nil {
+				tplErr = err
+				return nil
+			}
+			return lowered
+		}
+		result := lowerSub(0)
+		if tplErr != nil {
+			return nil, tplErr
+		}
+		return result, nil
 	case *ast.UnaryExpression:
 		return lowerAwaitExpression(expression.Argument, func(argument ast.Expression) ast.Expression {
 			return continuation(&ast.UnaryExpression{Base: expression.Base, Operator: expression.Operator, Argument: argument})
@@ -1105,6 +1549,193 @@ func lowerAwaitExpression(expression ast.Expression, continuation awaitContinuat
 		}
 		return continuation(expression), nil
 	}
+}
+
+func asyncBindValue(span lexer.Span, ident *ast.Identifier, init ast.Expression, bodyExpr ast.Expression) ast.Expression {
+	return asyncStatementIIFE(span, []ast.Statement{
+		&ast.VariableDeclaration{
+			Base: ast.Base{Range: span}, Kind: ast.VariableConst,
+			Declarations: []*ast.VariableDeclarator{{Base: ast.Base{Range: span}, Name: ident, Init: init}},
+		},
+		asyncReturn(span, bodyExpr),
+	})
+}
+
+func lowerAsyncForOfViaIterator(statement *ast.ForInStatement, rest []ast.Statement, span lexer.Span, nextTemporary *uint32) ([]ast.Statement, error) {
+	s := statement.Span()
+	id := *nextTemporary
+	*nextTemporary++
+	iterableIdent := &ast.Identifier{Base: ast.Base{Range: s}, Name: fmt.Sprintf("\x00gossamer.async.fobj.%d", id)}
+	iterIdent := &ast.Identifier{Base: ast.Base{Range: s}, Name: fmt.Sprintf("\x00gossamer.async.fit.%d", id)}
+	doneIdent := &ast.Identifier{Base: ast.Base{Range: s}, Name: fmt.Sprintf("\x00gossamer.async.fdone.%d", id)}
+	stepIdent := &ast.Identifier{Base: ast.Base{Range: s}, Name: fmt.Sprintf("\x00gossamer.async.fstep.%d", id)}
+	retFnIdent := &ast.Identifier{Base: ast.Base{Range: s}, Name: fmt.Sprintf("\x00gossamer.async.fret.%d", id)}
+
+	var iterInit ast.Expression
+	if statement.Await {
+		fnIdent := &ast.Identifier{Base: ast.Base{Range: s}, Name: fmt.Sprintf("\x00gossamer.async.ffn.%d", id)}
+		getAsync := &ast.MemberExpression{
+			Base: ast.Base{Range: s}, Object: iterableIdent, Computed: true,
+			Property: &ast.MemberExpression{Base: ast.Base{Range: s}, Object: &ast.Identifier{Base: ast.Base{Range: s}, Name: "Symbol"}, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "asyncIterator"}},
+		}
+		getSync := &ast.MemberExpression{
+			Base: ast.Base{Range: s}, Object: iterableIdent, Computed: true,
+			Property: &ast.MemberExpression{Base: ast.Base{Range: s}, Object: &ast.Identifier{Base: ast.Base{Range: s}, Name: "Symbol"}, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "iterator"}},
+		}
+		iterInit = &ast.CallExpression{
+			Base: ast.Base{Range: s},
+			Callee: &ast.ArrowFunctionExpression{
+				Base: ast.Base{Range: s},
+				Body: &ast.BlockStatement{
+					Base: ast.Base{Range: s},
+					Body: []ast.Statement{
+						&ast.VariableDeclaration{
+							Base: ast.Base{Range: s}, Kind: ast.VariableConst,
+							Declarations: []*ast.VariableDeclarator{{
+								Base: ast.Base{Range: s}, Name: fnIdent,
+								Init: &ast.BinaryExpression{Base: ast.Base{Range: s}, Operator: lexer.Nullish, Left: getAsync, Right: getSync},
+							}},
+						},
+						asyncReturn(s, &ast.CallExpression{
+							Base:      ast.Base{Range: s},
+							Callee:    &ast.MemberExpression{Base: ast.Base{Range: s}, Object: fnIdent, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "call"}},
+							Arguments: []ast.Expression{iterableIdent},
+						}),
+					},
+				},
+			},
+		}
+	} else {
+		getSync := &ast.MemberExpression{
+			Base: ast.Base{Range: s}, Object: iterableIdent, Computed: true,
+			Property: &ast.MemberExpression{Base: ast.Base{Range: s}, Object: &ast.Identifier{Base: ast.Base{Range: s}, Name: "Symbol"}, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "iterator"}},
+		}
+		iterInit = &ast.CallExpression{Base: ast.Base{Range: s}, Callee: getSync}
+	}
+
+	var nextCall ast.Expression = &ast.CallExpression{
+		Base:   ast.Base{Range: s},
+		Callee: &ast.MemberExpression{Base: ast.Base{Range: s}, Object: iterIdent, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "next"}},
+	}
+	if statement.Await {
+		nextCall = &ast.AwaitExpression{Base: ast.Base{Range: s}, Argument: nextCall}
+	}
+	var stepVal ast.Expression = &ast.MemberExpression{Base: ast.Base{Range: s}, Object: stepIdent, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "value"}}
+	if statement.Await {
+		stepVal = &ast.AwaitExpression{Base: ast.Base{Range: s}, Argument: stepVal}
+	}
+
+	var bindStmt ast.Statement
+	if statement.LeftDeclaration != nil {
+		d := statement.LeftDeclaration.Declarations[0]
+		bindStmt = &ast.VariableDeclaration{
+			Base: statement.LeftDeclaration.Base, Kind: statement.LeftDeclaration.Kind,
+			Declarations: []*ast.VariableDeclarator{{
+				Base: d.Base, Name: d.Name, ArrayPattern: d.ArrayPattern,
+				ObjectPattern: d.ObjectPattern, Pattern: d.Pattern, Init: stepVal,
+			}},
+		}
+	} else {
+		bindStmt = &ast.ExpressionStatement{
+			Base:       ast.Base{Range: s},
+			Expression: &ast.AssignmentExpression{Base: ast.Base{Range: s}, Operator: lexer.Assign, Left: statement.LeftExpression, Right: stepVal},
+		}
+	}
+
+	loopBody := make([]ast.Statement, 0, 4)
+	loopBody = append(loopBody,
+		&ast.VariableDeclaration{
+			Base: ast.Base{Range: s}, Kind: ast.VariableConst,
+			Declarations: []*ast.VariableDeclarator{{Base: ast.Base{Range: s}, Name: stepIdent, Init: nextCall}},
+		},
+		&ast.IfStatement{
+			Base: ast.Base{Range: s},
+			Test: &ast.MemberExpression{Base: ast.Base{Range: s}, Object: stepIdent, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "done"}},
+			Consequent: &ast.BlockStatement{
+				Base: ast.Base{Range: s},
+				Body: []ast.Statement{
+					&ast.ExpressionStatement{
+						Base:       ast.Base{Range: s},
+						Expression: &ast.AssignmentExpression{Base: ast.Base{Range: s}, Operator: lexer.Assign, Left: doneIdent, Right: &ast.BoolLiteral{Base: ast.Base{Range: s}, Value: true}},
+					},
+					&ast.BreakStatement{Base: ast.Base{Range: s}},
+				},
+			},
+		},
+		bindStmt,
+	)
+	loopBody = append(loopBody, asyncStatementBody(statement.Body)...)
+
+	var closeCall ast.Expression = &ast.CallExpression{
+		Base:      ast.Base{Range: s},
+		Callee:    &ast.MemberExpression{Base: ast.Base{Range: s}, Object: retFnIdent, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "call"}},
+		Arguments: []ast.Expression{iterIdent},
+	}
+	if statement.Await {
+		closeCall = &ast.AwaitExpression{Base: ast.Base{Range: s}, Argument: closeCall}
+	}
+
+	finalizer := &ast.BlockStatement{
+		Base: ast.Base{Range: s},
+		Body: []ast.Statement{
+			&ast.IfStatement{
+				Base: ast.Base{Range: s},
+				Test: &ast.UnaryExpression{Base: ast.Base{Range: s}, Operator: lexer.Bang, Argument: doneIdent},
+				Consequent: &ast.BlockStatement{
+					Base: ast.Base{Range: s},
+					Body: []ast.Statement{
+						&ast.VariableDeclaration{
+							Base: ast.Base{Range: s}, Kind: ast.VariableConst,
+							Declarations: []*ast.VariableDeclarator{{
+								Base: ast.Base{Range: s}, Name: retFnIdent,
+								Init: &ast.MemberExpression{Base: ast.Base{Range: s}, Object: iterIdent, Property: &ast.Identifier{Base: ast.Base{Range: s}, Name: "return"}},
+							}},
+						},
+						&ast.IfStatement{
+							Base: ast.Base{Range: s},
+							Test: &ast.BinaryExpression{
+								Base: ast.Base{Range: s}, Operator: lexer.StrictEqual,
+								Left:  &ast.UnaryExpression{Base: ast.Base{Range: s}, Operator: lexer.Typeof, Argument: retFnIdent},
+								Right: &ast.StringLiteral{Base: ast.Base{Range: s}, Value: "function"},
+							},
+							Consequent: &ast.ExpressionStatement{Base: ast.Base{Range: s}, Expression: closeCall},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	desugared := []ast.Statement{
+		&ast.VariableDeclaration{
+			Base: ast.Base{Range: s}, Kind: ast.VariableConst,
+			Declarations: []*ast.VariableDeclarator{
+				{Base: ast.Base{Range: s}, Name: iterableIdent, Init: statement.Right},
+				{Base: ast.Base{Range: s}, Name: iterIdent, Init: iterInit},
+			},
+		},
+		&ast.VariableDeclaration{
+			Base: ast.Base{Range: s}, Kind: ast.VariableLet,
+			Declarations: []*ast.VariableDeclarator{{
+				Base: ast.Base{Range: s}, Name: doneIdent, Init: &ast.BoolLiteral{Base: ast.Base{Range: s}, Value: false},
+			}},
+		},
+		&ast.TryStatement{
+			Base: ast.Base{Range: s},
+			Body: &ast.BlockStatement{
+				Base: ast.Base{Range: s},
+				Body: []ast.Statement{
+					&ast.WhileStatement{
+						Base: ast.Base{Range: s},
+						Test: &ast.BoolLiteral{Base: ast.Base{Range: s}, Value: true},
+						Body: &ast.BlockStatement{Base: ast.Base{Range: s}, Body: loopBody},
+					},
+				},
+			},
+			Finalizer: finalizer,
+		},
+	}
+	return lowerAsyncStatements(append(desugared, rest...), span, nextTemporary)
 }
 
 func containsAwait(expression ast.Expression) bool {

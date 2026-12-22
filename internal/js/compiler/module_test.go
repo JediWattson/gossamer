@@ -237,3 +237,29 @@ export function answer() { return value + 1; }
 		t.Fatalf("module metadata after release: requests=%#v bindings=%#v exports=%#v", requests, bindings, exports)
 	}
 }
+
+func TestCompileModuleTopLevelAwaitAndAsyncDefaultExport(t *testing.T) {
+	t.Parallel()
+
+	syncMod, err := compiler.CompileModule(`export const x = 1;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncMod.Async() {
+		t.Fatal("sync module reported Async() == true")
+	}
+
+	asyncMod, err := compiler.CompileModule(`
+export const value = await Promise.resolve(42);
+export default async function* stream() { yield await Promise.resolve(value); }
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !asyncMod.Async() {
+		t.Fatal("top-level await module reported Async() == false")
+	}
+	if _, err := compiler.CompileModule(`await Promise.resolve(1); return 2;`); !errors.Is(err, compiler.ErrCompile) {
+		t.Fatalf("top-level return inside TLA module error = %v", err)
+	}
+}

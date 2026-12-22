@@ -41,6 +41,7 @@ type Module struct {
 	imports  []ModuleImport
 	exports  []ModuleExport
 	stars    []string
+	async    bool
 }
 
 func NewModule(
@@ -116,6 +117,16 @@ func NewModuleOwned(
 }
 
 func (module Module) Program() Program { return module.program }
+
+// Async reports whether this module contains top-level await and returns a
+// Promise when its entry function executes.
+func (module Module) Async() bool { return module.async }
+
+// WithAsync returns a shallow copy of the module marked as asynchronous.
+func (module Module) WithAsync(async bool) Module {
+	module.async = async
+	return module
+}
 
 // ReleaseProgram drops the portable executable after an engine has loaded it
 // into its own heap. Module linking metadata remains valid. Engines must not

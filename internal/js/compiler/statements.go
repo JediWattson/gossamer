@@ -1048,19 +1048,15 @@ func (compiler *functionCompiler) compileHoistedFunction(declaration *ast.Functi
 }
 
 func (compiler *functionCompiler) compileNestedFunction(name string, parameters []*ast.Identifier, body *ast.BlockStatement, span lexer.Span, async, generator bool) (uint32, error) {
-	if async && generator {
-		return 0, compiler.problem(span, "async generator Functions are not implemented")
-	}
-	if async {
+	if generator {
 		var err error
-		body, err = lowerAsyncBody(body)
+		body, err = lowerGeneratorBody(body, async)
 		if err != nil {
 			return 0, compiler.problem(span, err.Error())
 		}
-	}
-	if generator {
+	} else if async {
 		var err error
-		body, err = lowerGeneratorBody(body)
+		body, err = lowerAsyncBody(body)
 		if err != nil {
 			return 0, compiler.problem(span, err.Error())
 		}

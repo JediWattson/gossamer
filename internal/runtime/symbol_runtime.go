@@ -43,6 +43,16 @@ func (intrinsics *Intrinsics) installSymbolBuiltins(context *TaskContext) error 
 	}
 	intrinsics.SymbolIterator = iterator
 
+	asyncIteratorDescription, err := newStringValue(context, "Symbol.asyncIterator")
+	if err != nil {
+		return err
+	}
+	asyncIterator, err := context.NewSymbol(asyncIteratorDescription)
+	if err != nil {
+		return err
+	}
+	intrinsics.SymbolAsyncIterator = asyncIterator
+
 	toStringTagDescription, err := newStringValue(context, "Symbol.toStringTag")
 	if err != nil {
 		return err
@@ -61,6 +71,9 @@ func (intrinsics *Intrinsics) installSymbolBuiltins(context *TaskContext) error 
 		return err
 	}
 	if err := defineData(context, constructor, "iterator", memory.RefValue(iterator), false, false, false); err != nil {
+		return err
+	}
+	if err := defineData(context, constructor, "asyncIterator", memory.RefValue(asyncIterator), false, false, false); err != nil {
 		return err
 	}
 	if err := defineData(context, constructor, "toStringTag", memory.RefValue(toStringTag), false, false, false); err != nil {

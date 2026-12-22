@@ -308,6 +308,7 @@ type ForInStatement struct {
 	Right           Expression
 	Body            Statement
 	Of              bool
+	Await           bool
 }
 
 func (*ForInStatement) statementNode() {}
@@ -458,6 +459,7 @@ func (*AwaitExpression) expressionNode() {}
 type YieldExpression struct {
 	Base
 	Argument Expression
+	Delegate bool
 }
 
 func (*YieldExpression) expressionNode() {}

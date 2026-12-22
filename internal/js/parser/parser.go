@@ -46,6 +46,14 @@ const maxPooledTokenCap = 1 << 19
 var tokenBufferPool sync.Pool
 
 func Parse(source string) (*ast.Script, error) {
+	return parseSource(source, false)
+}
+
+func ParseModule(source string) (*ast.Script, error) {
+	return parseSource(source, true)
+}
+
+func parseSource(source string, module bool) (*ast.Script, error) {
 	var pooled []lexer.Token
 	if cached := tokenBufferPool.Get(); cached != nil {
 		pooled = *cached.(*[]lexer.Token)
@@ -59,7 +67,13 @@ func Parse(source string) (*ast.Script, error) {
 		}
 		return nil, err
 	}
-	script, parseErr := ParseTokens(tokens)
+	var script *ast.Script
+	var parseErr error
+	if module {
+		script, parseErr = ParseModuleTokens(tokens)
+	} else {
+		script, parseErr = ParseTokens(tokens)
+	}
 	if cap(tokens) <= maxPooledTokenCap {
 		clear(tokens)
 		buf := tokens[:0]
@@ -69,10 +83,21 @@ func Parse(source string) (*ast.Script, error) {
 }
 
 func ParseTokens(tokens []lexer.Token) (*ast.Script, error) {
+	return parseTokens(tokens, false)
+}
+
+func ParseModuleTokens(tokens []lexer.Token) (*ast.Script, error) {
+	return parseTokens(tokens, true)
+}
+
+func parseTokens(tokens []lexer.Token, module bool) (*ast.Script, error) {
 	if len(tokens) == 0 || tokens[len(tokens)-1].Kind != lexer.EOF {
 		return nil, &Error{Message: "token stream must end with EOF", Span: lexer.Span{Start: lexer.Position{Line: 1, Column: 1}}}
 	}
 	input := &parser{tokens: tokens}
+	if module {
+		input.async = 1
+	}
 	body := make([]ast.Statement, 0)
 	for !input.check(lexer.EOF) {
 		statement, err := input.parseModuleItem()
@@ -1119,6 +1144,10 @@ func (input *parser) parseDoWhileStatement() (ast.Statement, error) {
 
 func (input *parser) parseForStatement() (ast.Statement, error) {
 	start := input.advance()
+	forAwait := false
+	if input.async > 0 && input.matchContextual("await") {
+		forAwait = true
+	}
 	if _, err := input.consume(lexer.LeftParen, "expected '(' after for"); err != nil {
 		return nil, err
 	}
@@ -1137,6 +1166,9 @@ func (input *parser) parseForStatement() (ast.Statement, error) {
 	}
 	if input.match(lexer.In) || input.matchContextual("of") {
 		of := input.previous().Kind == lexer.Identifier
+		if forAwait && !of {
+			return nil, input.errorAt(input.previous(), "for-await loop requires 'of'")
+		}
 		if declaration != nil && len(declaration.Declarations) != 1 {
 			return nil, input.errorAt(input.previous(), "for-in/of declaration requires one binding")
 		}
@@ -1156,8 +1188,11 @@ func (input *parser) parseForStatement() (ast.Statement, error) {
 		}
 		return &ast.ForInStatement{
 			Base: ast.Base{Range: join(start.Span, body.Span())}, LeftDeclaration: declaration,
-			LeftExpression: initializer, Right: right, Body: body, Of: of,
+			LeftExpression: initializer, Right: right, Body: body, Of: of, Await: forAwait,
 		}, nil
+	}
+	if forAwait {
+		return nil, input.errorAt(input.current(), "for-await loop requires 'of'")
 	}
 	if _, err := input.consume(lexer.Semicolon, "expected ';' after for initializer"); err != nil {
 		return nil, err
@@ -1499,14 +1534,18 @@ func (input *parser) parseBinary(next func() (ast.Expression, error), operators 
 func (input *parser) parseUnary() (ast.Expression, error) {
 	if input.generator > 0 && input.checkContextual("yield") {
 		start := input.advance()
-		if input.current().Span.Start.Line > start.Span.End.Line || input.check(lexer.Semicolon) || input.check(lexer.RightBrace) || input.check(lexer.EOF) {
+		if input.current().Span.Start.Line > start.Span.End.Line ||
+			input.check(lexer.Semicolon) || input.check(lexer.RightBrace) ||
+			input.check(lexer.RightParen) || input.check(lexer.RightBracket) ||
+			input.check(lexer.Comma) || input.check(lexer.Colon) || input.check(lexer.EOF) {
 			return &ast.YieldExpression{Base: ast.Base{Range: start.Span}}, nil
 		}
+		delegate := input.match(lexer.Star)
 		argument, err := input.parseAssignment()
 		if err != nil {
 			return nil, err
 		}
-		return &ast.YieldExpression{Base: ast.Base{Range: join(start.Span, argument.Span())}, Argument: argument}, nil
+		return &ast.YieldExpression{Base: ast.Base{Range: join(start.Span, argument.Span())}, Argument: argument, Delegate: delegate}, nil
 	}
 	if input.async > 0 && input.checkContextual("await") {
 		start := input.advance()
@@ -1722,10 +1761,19 @@ func (input *parser) parseArrowFunction() (ast.Expression, error) {
 	if input.checkContextual("async") && input.peek(1).Kind != lexer.Arrow {
 		input.advance()
 		async = true
-		previousAsync := input.async
-		input.async++
-		defer func() { input.async = previousAsync }()
 	}
+	previousAsync := input.async
+	previousGenerator := input.generator
+	if async {
+		input.async = 1
+	} else {
+		input.async = 0
+	}
+	input.generator = 0
+	defer func() {
+		input.async = previousAsync
+		input.generator = previousGenerator
+	}()
 	parameters := make([]*ast.Identifier, 0)
 	defaults := make([]ast.Expression, 0)
 	patterns := make([]*ast.VariableDeclaration, 0)
@@ -2035,24 +2083,39 @@ func (input *parser) parseObjectLiteral(open lexer.Token) (ast.Expression, error
 			continue
 		}
 		if input.checkContextual("async") && input.current().Span.End.Line == input.peek(1).Span.Start.Line &&
-			(input.peek(1).Kind == lexer.Star ||
+			(input.peek(1).Kind == lexer.Star || input.peek(1).Kind == lexer.LeftBracket ||
 				(isPropertyName(input.peek(1).Kind) || input.peek(1).Kind == lexer.String || input.peek(1).Kind == lexer.Number) && input.peek(2).Kind == lexer.LeftParen) {
 			start := input.advance()
 			generator := input.match(lexer.Star)
-			propertyName := input.advance()
-			if !isPropertyName(propertyName.Kind) && propertyName.Kind != lexer.String && propertyName.Kind != lexer.Number {
-				return nil, input.errorAt(propertyName, "async object method requires a property name")
-			}
-			propertyText := propertyName.Text
-			if propertyName.Kind == lexer.Number {
-				propertyText = propertyName.Lexeme
+			var propertyText string
+			var keyExpr ast.Expression
+			computed := false
+			if input.match(lexer.LeftBracket) {
+				computed = true
+				var err error
+				keyExpr, err = input.parseAssignment()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := input.consume(lexer.RightBracket, "expected ']' after computed method name"); err != nil {
+					return nil, err
+				}
+			} else {
+				propertyName := input.advance()
+				if !isPropertyName(propertyName.Kind) && propertyName.Kind != lexer.String && propertyName.Kind != lexer.Number {
+					return nil, input.errorAt(propertyName, "async object method requires a property name")
+				}
+				propertyText = propertyName.Text
+				if propertyName.Kind == lexer.Number {
+					propertyText = propertyName.Lexeme
+				}
 			}
 			parameters, body, end, err := input.parseFunctionTailMode(true, generator)
 			if err != nil {
 				return nil, err
 			}
 			properties = append(properties, &ast.ObjectProperty{
-				Base: ast.Base{Range: join(start.Span, end)}, Key: propertyText,
+				Base: ast.Base{Range: join(start.Span, end)}, Key: propertyText, KeyExpression: keyExpr, Computed: computed,
 				Value: &ast.FunctionExpression{
 					Base: ast.Base{Range: join(start.Span, end)}, Parameters: parameters, Body: body, Async: true, Generator: generator,
 				},
@@ -2067,20 +2130,35 @@ func (input *parser) parseObjectLiteral(open lexer.Token) (ast.Expression, error
 		}
 		if input.match(lexer.Star) {
 			start := input.previous()
-			propertyName := input.advance()
-			if !isPropertyName(propertyName.Kind) && propertyName.Kind != lexer.String && propertyName.Kind != lexer.Number {
-				return nil, input.errorAt(propertyName, "generator object method requires a property name")
-			}
-			propertyText := propertyName.Text
-			if propertyName.Kind == lexer.Number {
-				propertyText = propertyName.Lexeme
+			var propertyText string
+			var keyExpr ast.Expression
+			computed := false
+			if input.match(lexer.LeftBracket) {
+				computed = true
+				var err error
+				keyExpr, err = input.parseAssignment()
+				if err != nil {
+					return nil, err
+				}
+				if _, err := input.consume(lexer.RightBracket, "expected ']' after computed generator method name"); err != nil {
+					return nil, err
+				}
+			} else {
+				propertyName := input.advance()
+				if !isPropertyName(propertyName.Kind) && propertyName.Kind != lexer.String && propertyName.Kind != lexer.Number {
+					return nil, input.errorAt(propertyName, "generator object method requires a property name")
+				}
+				propertyText = propertyName.Text
+				if propertyName.Kind == lexer.Number {
+					propertyText = propertyName.Lexeme
+				}
 			}
 			parameters, body, end, err := input.parseFunctionTailMode(false, true)
 			if err != nil {
 				return nil, err
 			}
 			properties = append(properties, &ast.ObjectProperty{
-				Base: ast.Base{Range: join(start.Span, end)}, Key: propertyText,
+				Base: ast.Base{Range: join(start.Span, end)}, Key: propertyText, KeyExpression: keyExpr, Computed: computed,
 				Value: &ast.FunctionExpression{
 					Base: ast.Base{Range: join(start.Span, end)}, Parameters: parameters, Body: body, Generator: true,
 				},

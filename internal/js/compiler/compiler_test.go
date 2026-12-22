@@ -1121,8 +1121,8 @@ function* matching(values, minimum) {
 `); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := compiler.Compile(`function* unsupported() { yield 1; }`); !errors.Is(err, compiler.ErrCompile) {
-		t.Fatalf("unsupported generator error = %v", err)
+	if _, err := compiler.Compile(`function* simple() { yield 1; yield 2; }`); err != nil {
+		t.Fatalf("multi-yield generator error = %v", err)
 	}
 }
 

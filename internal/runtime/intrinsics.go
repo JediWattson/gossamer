@@ -324,6 +324,7 @@ type Intrinsics struct {
 	SymbolConstructor         memory.Ref
 	SymbolRegistry            memory.Ref
 	SymbolIterator            memory.Ref
+	SymbolAsyncIterator       memory.Ref
 	SymbolToStringTag         memory.Ref
 	DateConstructor           memory.Ref
 	IsNaN                     memory.Ref
@@ -334,7 +335,7 @@ type Intrinsics struct {
 	WeakSetConstructor        memory.Ref
 }
 
-const intrinsicRootCount = 51
+const intrinsicRootCount = 52
 
 // Roots returns every Ref needed to carry one intrinsic environment across an
 // explicit ownership boundary. The ordering is private to this package and is
@@ -418,6 +419,7 @@ func (intrinsics *Intrinsics) rootArray() [intrinsicRootCount]memory.Ref {
 		intrinsics.EvalErrorConstructor,
 		intrinsics.AggregateErrorPrototype,
 		intrinsics.AggregateErrorConstructor,
+		intrinsics.SymbolAsyncIterator,
 	}
 }
 
@@ -484,6 +486,7 @@ func RestoreIntrinsics(roots []memory.Ref) (*Intrinsics, error) {
 		EvalErrorConstructor:      roots[48],
 		AggregateErrorPrototype:   roots[49],
 		AggregateErrorConstructor: roots[50],
+		SymbolAsyncIterator:       roots[51],
 	}, nil
 }
 

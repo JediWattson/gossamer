@@ -139,6 +139,11 @@ const (
 	nativeElementHiddenGet
 	nativeElementHiddenSet
 	nativeModuleDynamicImport
+	nativeModuleAsyncRunSelf
+	nativeModuleAsyncSettled
+	nativeModuleAsyncRejected
+	nativeModuleDynamicImportFulfilled
+	nativeModuleDynamicImportRejected
 	nativeDocumentGetElementsByTagName
 	nativeModuleImportMetaResolve
 	nativeDocumentCreateRange
@@ -688,6 +693,11 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeEventStopImmediatePropagation, realm.eventStopImmediatePropagation},
 		{nativeEventComposedPath, realm.eventComposedPath},
 		{nativeModuleDynamicImport, realm.moduleDynamicImport},
+		{nativeModuleAsyncRunSelf, realm.moduleAsyncRunSelf},
+		{nativeModuleAsyncSettled, realm.moduleAsyncSettled},
+		{nativeModuleAsyncRejected, realm.moduleAsyncRejected},
+		{nativeModuleDynamicImportFulfilled, realm.moduleDynamicImportFulfilled},
+		{nativeModuleDynamicImportRejected, realm.moduleDynamicImportRejected},
 		{nativeModuleImportMetaResolve, realm.moduleImportMetaResolve},
 		{nativeDocumentCreateRange, realm.documentCreateRange},
 		{nativeDocumentGetSelection, realm.documentGetSelection},

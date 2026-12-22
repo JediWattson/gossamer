@@ -25,7 +25,7 @@ func CompileModule(source string) (program.Module, error) {
 }
 
 func CompileModuleWithOptions(source string, options Options) (program.Module, error) {
-	script, err := parser.Parse(source)
+	script, err := parser.ParseModule(source)
 	if err != nil {
 		return program.Module{}, err
 	}
@@ -116,6 +116,8 @@ func CompileModuleASTWithOptions(script *ast.Script, options Options) (program.M
 					Name:       &ast.Identifier{Base: ast.Base{Range: function.Span()}, Name: localName},
 					Parameters: function.Parameters,
 					Body:       function.Body,
+					Async:      function.Async,
+					Generator:  function.Generator,
 				})
 			} else if class, ok := statement.Expression.(*ast.ClassExpression); ok && class.Name != nil {
 				localName = class.Name.Name
@@ -153,7 +155,44 @@ func CompileModuleASTWithOptions(script *ast.Script, options Options) (program.M
 		}
 	}
 
-	moduleScript := &ast.Script{Base: script.Base, Body: body}
+	bindings, localNames, err := moduleLocalBindings(body)
+	if err != nil {
+		return program.Module{}, err
+	}
+	hasTopLevelAwait := false
+	for _, stmt := range body {
+		if statementContainsAwait(stmt) {
+			hasTopLevelAwait = true
+			break
+		}
+	}
+
+	compileBody := body
+	var hoistedTopFuncs []*ast.FunctionDeclaration
+	if hasTopLevelAwait {
+		for _, stmt := range body {
+			if statementContainsReturn(stmt) {
+				return program.Module{}, &Error{Span: stmt.Span(), Message: "return is only valid inside a Function"}
+			}
+		}
+		var rewritten []ast.Statement
+		rewritten, hoistedTopFuncs, err = rewriteTopLevelAwaitModuleBody(body)
+		if err != nil {
+			return program.Module{}, &Error{Span: script.Span(), Message: err.Error()}
+		}
+		loweredBlock, err := lowerAsyncBody(&ast.BlockStatement{Base: script.Base, Body: rewritten})
+		if err != nil {
+			return program.Module{}, &Error{Span: script.Span(), Message: err.Error()}
+		}
+		compileBody = loweredBlock.Body
+		// Allow lowered async .then callbacks to write module-level bindings via OpStoreBinding.
+		for index := range bindings {
+			bindings[index].Mutable = true
+			bindings[index].InitializeUndefined = true
+		}
+	}
+
+	moduleScript := &ast.Script{Base: script.Base, Body: compileBody}
 	owner := &imageCompiler{functions: []program.FunctionTemplate{{}}, options: options}
 	function := newFunctionCompiler(owner, nil, false)
 	function.moduleRoot = true
@@ -163,7 +202,26 @@ func CompileModuleASTWithOptions(script *ast.Script, options Options) (program.M
 	for name, imported := range importBindings {
 		function.scopes[0][name] = imported
 	}
-	if err := function.compileScript(moduleScript); err != nil {
+	if hasTopLevelAwait {
+		// Pre-declare all module local bindings in root scope so lowered async
+		// callbacks resolve them to the module environment instead of globals.
+		for _, b := range bindings {
+			function.scopes[0][b.Name] = binding{mutable: true, span: script.Span(), kind: bindingLexical}
+		}
+		for _, fn := range hoistedTopFuncs {
+			fnIndex, err := function.compileNestedFunction(fn.Name.Name, fn.Parameters, fn.Body, fn.Span(), fn.Async, fn.Generator)
+			if err != nil {
+				return program.Module{}, err
+			}
+			function.moduleFunctions[fn.Name.Name] = fnIndex
+		}
+		function.inFunction = true
+		for _, stmt := range moduleScript.Body {
+			if err := function.compileStatement(stmt); err != nil {
+				return program.Module{}, err
+			}
+		}
+	} else if err := function.compileScript(moduleScript); err != nil {
 		return program.Module{}, err
 	}
 	template, err := function.finish("module", 0)
@@ -176,10 +234,6 @@ func CompileModuleASTWithOptions(script *ast.Script, options Options) (program.M
 		return program.Module{}, fmt.Errorf("%w: %v", ErrCompile, err)
 	}
 
-	bindings, localNames, err := moduleLocalBindings(body)
-	if err != nil {
-		return program.Module{}, err
-	}
 	if function.moduleUsesImportMeta {
 		bindings = append(bindings, program.ModuleBinding{Name: importMetaBinding, InitializeImportMeta: true})
 		localNames[importMetaBinding] = struct{}{}
@@ -195,6 +249,7 @@ func CompileModuleASTWithOptions(script *ast.Script, options Options) (program.M
 		}
 		bindings[index].FunctionIndex = functionIndex
 		bindings[index].HasFunction = true
+		bindings[index].InitializeUndefined = false
 		bindings[index].FunctionName = bindings[index].Name
 		if bindings[index].Name == defaultExportBinding {
 			bindings[index].FunctionName = "default"
@@ -212,7 +267,212 @@ func CompileModuleASTWithOptions(script *ast.Script, options Options) (program.M
 		}
 		portableExports = append(portableExports, exported.entry)
 	}
-	return program.NewModuleOwned(image, requests, bindings, imports, portableExports, stars), nil
+	return program.NewModuleOwned(image, requests, bindings, imports, portableExports, stars).WithAsync(hasTopLevelAwait), nil
+}
+
+// rewriteTopLevelAwaitModuleBody turns top-level module declarations into
+// assignments targeting the pre-instantiated module environment bindings so
+// exports remain live bindings across top-level await suspension points.
+func rewriteTopLevelAwaitModuleBody(body []ast.Statement) ([]ast.Statement, []*ast.FunctionDeclaration, error) {
+	out := make([]ast.Statement, 0, len(body))
+	var funcs []*ast.FunctionDeclaration
+	for _, stmt := range body {
+		switch s := stmt.(type) {
+		case *ast.FunctionDeclaration:
+			funcs = append(funcs, s)
+		case *ast.ClassDeclaration:
+			classExpr := &ast.ClassExpression{
+				Base: s.Base, Name: s.Name, SuperClass: s.SuperClass,
+				SuperBinding: s.SuperBinding, Elements: s.Elements,
+			}
+			out = append(out, &ast.ExpressionStatement{
+				Base: s.Base,
+				Expression: &ast.AssignmentExpression{
+					Base: s.Base, Operator: lexer.Assign, Left: s.Name, Right: classExpr,
+				},
+			})
+		case *ast.VariableDeclaration:
+			st, err := moduleVarDeclToAssignStmt(s)
+			if err != nil {
+				return nil, nil, err
+			}
+			if st != nil {
+				out = append(out, st)
+			}
+		default:
+			rewritten, err := rewriteNestedVarsForTopLevelAwait(stmt)
+			if err != nil {
+				return nil, nil, err
+			}
+			out = append(out, rewritten)
+		}
+	}
+	return out, funcs, nil
+}
+
+func moduleVarDeclToAssignStmt(decl *ast.VariableDeclaration) (ast.Statement, error) {
+	exprs := make([]ast.Expression, 0, len(decl.Declarations))
+	for _, d := range decl.Declarations {
+		init := d.Init
+		if init == nil {
+			if decl.Kind == ast.VariableVar {
+				continue
+			}
+			init = &ast.Identifier{Base: ast.Base{Range: d.Span()}, Name: "undefined"}
+		}
+		target, err := moduleDeclaratorToAssignTarget(d)
+		if err != nil {
+			return nil, err
+		}
+		exprs = append(exprs, &ast.AssignmentExpression{
+			Base: d.Base, Operator: lexer.Assign, Left: target, Right: init,
+		})
+	}
+	if len(exprs) == 0 {
+		return nil, nil
+	}
+	if len(exprs) == 1 {
+		return &ast.ExpressionStatement{Base: decl.Base, Expression: exprs[0]}, nil
+	}
+	return &ast.ExpressionStatement{
+		Base:       decl.Base,
+		Expression: &ast.SequenceExpression{Base: decl.Base, Expressions: exprs},
+	}, nil
+}
+
+func moduleDeclaratorToAssignTarget(d *ast.VariableDeclarator) (ast.Expression, error) {
+	emptyScope := &genRenameScope{mapping: map[string]string{}}
+	b := &genBuilder{}
+	return b.declaratorToAssignTarget(d, emptyScope)
+}
+
+func rewriteNestedVarsForTopLevelAwait(stmt ast.Statement) (ast.Statement, error) {
+	switch s := stmt.(type) {
+	case nil:
+		return nil, nil
+	case *ast.VariableDeclaration:
+		if s.Kind == ast.VariableVar {
+			st, err := moduleVarDeclToAssignStmt(s)
+			if err != nil {
+				return nil, err
+			}
+			if st == nil {
+				return &ast.EmptyStatement{Base: s.Base}, nil
+			}
+			return st, nil
+		}
+		return s, nil
+	case *ast.BlockStatement:
+		body := make([]ast.Statement, len(s.Body))
+		for i, c := range s.Body {
+			r, err := rewriteNestedVarsForTopLevelAwait(c)
+			if err != nil {
+				return nil, err
+			}
+			body[i] = r
+		}
+		return &ast.BlockStatement{Base: s.Base, Body: body}, nil
+	case *ast.IfStatement:
+		c, err := rewriteNestedVarsForTopLevelAwait(s.Consequent)
+		if err != nil {
+			return nil, err
+		}
+		a, err := rewriteNestedVarsForTopLevelAwait(s.Alternate)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.IfStatement{Base: s.Base, Test: s.Test, Consequent: c, Alternate: a}, nil
+	case *ast.WhileStatement:
+		b, err := rewriteNestedVarsForTopLevelAwait(s.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.WhileStatement{Base: s.Base, Test: s.Test, Body: b}, nil
+	case *ast.DoWhileStatement:
+		b, err := rewriteNestedVarsForTopLevelAwait(s.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.DoWhileStatement{Base: s.Base, Body: b, Test: s.Test}, nil
+	case *ast.ForStatement:
+		initDecl := s.InitDeclaration
+		initExpr := s.InitExpression
+		if initDecl != nil && initDecl.Kind == ast.VariableVar {
+			st, err := moduleVarDeclToAssignStmt(initDecl)
+			if err != nil {
+				return nil, err
+			}
+			initDecl = nil
+			if es, ok := st.(*ast.ExpressionStatement); ok {
+				initExpr = es.Expression
+			}
+		}
+		b, err := rewriteNestedVarsForTopLevelAwait(s.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.ForStatement{Base: s.Base, InitDeclaration: initDecl, InitExpression: initExpr, Test: s.Test, Update: s.Update, Body: b}, nil
+	case *ast.ForInStatement:
+		leftDecl := s.LeftDeclaration
+		leftExpr := s.LeftExpression
+		if leftDecl != nil && leftDecl.Kind == ast.VariableVar && len(leftDecl.Declarations) == 1 {
+			t, err := moduleDeclaratorToAssignTarget(leftDecl.Declarations[0])
+			if err != nil {
+				return nil, err
+			}
+			leftDecl = nil
+			leftExpr = t
+		}
+		b, err := rewriteNestedVarsForTopLevelAwait(s.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.ForInStatement{Base: s.Base, LeftDeclaration: leftDecl, LeftExpression: leftExpr, Right: s.Right, Body: b, Of: s.Of, Await: s.Await}, nil
+	case *ast.TryStatement:
+		tb, err := rewriteNestedVarsForTopLevelAwait(s.Body)
+		if err != nil {
+			return nil, err
+		}
+		var handler *ast.CatchClause
+		if s.Handler != nil {
+			cb, err := rewriteNestedVarsForTopLevelAwait(s.Handler.Body)
+			if err != nil {
+				return nil, err
+			}
+			handler = &ast.CatchClause{Base: s.Handler.Base, Parameter: s.Handler.Parameter, Body: cb.(*ast.BlockStatement)}
+		}
+		var fin *ast.BlockStatement
+		if s.Finalizer != nil {
+			fb, err := rewriteNestedVarsForTopLevelAwait(s.Finalizer)
+			if err != nil {
+				return nil, err
+			}
+			fin = fb.(*ast.BlockStatement)
+		}
+		return &ast.TryStatement{Base: s.Base, Body: tb.(*ast.BlockStatement), Handler: handler, Finalizer: fin}, nil
+	case *ast.SwitchStatement:
+		cases := make([]*ast.SwitchCase, len(s.Cases))
+		for i, c := range s.Cases {
+			cons := make([]ast.Statement, len(c.Consequent))
+			for j, cs := range c.Consequent {
+				r, err := rewriteNestedVarsForTopLevelAwait(cs)
+				if err != nil {
+					return nil, err
+				}
+				cons[j] = r
+			}
+			cases[i] = &ast.SwitchCase{Base: c.Base, Test: c.Test, Consequent: cons}
+		}
+		return &ast.SwitchStatement{Base: s.Base, Discriminant: s.Discriminant, Cases: cases}, nil
+	case *ast.LabeledStatement:
+		b, err := rewriteNestedVarsForTopLevelAwait(s.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &ast.LabeledStatement{Base: s.Base, Label: s.Label, Body: b}, nil
+	default:
+		return stmt, nil
+	}
 }
 
 func exportedDeclarationNames(statement ast.Statement) []string {
