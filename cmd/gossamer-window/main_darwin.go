@@ -33,8 +33,7 @@ func main() {
 	defer runtime.UnlockOSThread()
 	launchStarted := time.Now()
 
-	icuData := flag.String("icu-data", os.Getenv("GOSSAMER_V8_ICU_DATA"), "path to the pinned V8 build's icudtl.dat")
-	engineName := flag.String("engine", defaultEngineName, "JavaScript engine: strand or v8")
+	engineName := flag.String("engine", defaultEngineName, "JavaScript engine: strand")
 	title := flag.String("title", "", "native window title")
 	sessionFile := flag.String("session-file", "", "optional path for Graphite tab-session restore")
 	memoryProfile := flag.String("memory-profile", "", "optional JSONL browser memory timeline path")
@@ -85,7 +84,7 @@ func main() {
 			return recorder.RecordExecution(page, context, sample)
 		}
 	}
-	engine, err := selectEngineWithInterpreter(*engineName, *icuData, interpreter)
+	engine, err := selectEngineWithInterpreter(*engineName, interpreter)
 	if err != nil {
 		_ = recorder.Close()
 		fatalf("initialize %s engine: %v", strings.TrimSpace(*engineName), err)
@@ -255,11 +254,11 @@ func finiteNumber(value float64) bool {
 
 func finitePositive(value float64) bool { return value > 0 && finiteNumber(value) }
 
-func selectEngine(name, icuData string) (browser.Engine, error) {
-	return selectEngineWithInterpreter(name, icuData, browserruntime.InterpreterConfig{})
+func selectEngine(name string) (browser.Engine, error) {
+	return selectEngineWithInterpreter(name, browserruntime.InterpreterConfig{})
 }
 
-func selectEngineWithInterpreter(name, icuData string, interpreter browserruntime.InterpreterConfig) (browser.Engine, error) {
+func selectEngineWithInterpreter(name string, interpreter browserruntime.InterpreterConfig) (browser.Engine, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "strand":
 		return nativeengine.New(nativeengine.Config{
@@ -270,10 +269,8 @@ func selectEngineWithInterpreter(name, icuData string, interpreter browserruntim
 				}
 			},
 		}), nil
-	case "v8":
-		return newStockV8Engine(icuData)
 	default:
-		return nil, fmt.Errorf("unknown engine %q (want strand or v8)", name)
+		return nil, fmt.Errorf("unknown engine %q (want strand)", name)
 	}
 }
 

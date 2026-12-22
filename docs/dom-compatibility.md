@@ -37,18 +37,18 @@ identity, mutation, form state, construction regions, and queue ARC.
 | 41. Region-aware back-forward cache | Two-entry document/Realm cache, exact generation restoration, persisted lifecycle events, explicit eviction | A hit restores the retained Go document region, V8 global, DOM state, frames, scroll/style/layout state without refetch; eviction and teardown release every region and wrapper |
 | 42. Native text and scrollbar foundations | Root overlay scrollbars, absolute queued scrolling, native text clipboard, AppKit `NSTextInputClient`, composition and committed-text events | Native code exchanges copied strings and value-only events; UTF-16 selection, cut/paste, and composition commits mutate form state only through queued `beforeinput` default actions |
 
-Run the gate against the locally built stock V8:
+Run the full Strand DOM and conformance gate:
 
 ```sh
-GOCACHE=/tmp/gossamer-go-cache ./tools/v8/test.sh -count=1
-GOCACHE=/tmp/gossamer-go-cache go test ./...
-GOCACHE=/tmp/gossamer-go-cache ./tools/v8/gate.sh
+go test ./...
+go test -race ./internal/engineparity ./internal/nativeengine ./internal/runtime/...
 ```
 
 The React test is a compatibility gate, not an alternate DOM implementation.
-The bundle calls the same public V8 prototypes and browser host callbacks as
-page JavaScript. All mutations therefore pass through Go's stable-ID document
-and ownership barriers before a separate render task publishes a frame.
+The bundle calls the same public Strand DOM prototypes and browser host
+callbacks as page JavaScript. All mutations therefore pass through Go's
+stable-ID document and ownership barriers before a separate render task
+publishes a frame.
 
 ## Current limits
 

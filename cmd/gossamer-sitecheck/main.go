@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JediWattson/gossamer/internal/browser"
 	"github.com/JediWattson/gossamer/internal/loader"
 	"github.com/JediWattson/gossamer/internal/nativeengine"
 	"github.com/JediWattson/gossamer/internal/render"
@@ -30,8 +31,7 @@ func main() {
 func run(arguments []string, output io.Writer) error {
 	flags := flag.NewFlagSet("gossamer-sitecheck", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	engineName := flags.String("engine", "strand", "JavaScript engine: strand or v8")
-	icuData := flags.String("icu-data", os.Getenv("GOSSAMER_V8_ICU_DATA"), "path to V8 icudtl.dat")
+	engineName := flags.String("engine", "strand", "JavaScript engine: strand")
 	dist := flags.String("dist", "", "serve this production distribution directory")
 	domLimit := flags.Int("dom-limit", 200, "maximum DOM dump lines; negative disables the dump")
 	timeout := flags.Duration("timeout", 30*time.Second, "site boot timeout")
@@ -79,7 +79,7 @@ func run(arguments []string, output io.Writer) error {
 			_, _ = fmt.Fprintf(os.Stderr, "[console.%s] %s\n", message.Method, strings.Join(message.Arguments, " "))
 		}
 	}
-	engine, err := selectEngineWithConsole(*engineName, *icuData, consoleSink)
+	engine, err := selectEngineWithConsole(*engineName, consoleSink)
 	if err != nil {
 		return err
 	}
@@ -120,6 +120,19 @@ func run(arguments []string, output io.Writer) error {
 		return fmt.Errorf("compatibility gate failed")
 	}
 	return nil
+}
+
+func selectEngine(name string) (browser.Engine, error) {
+	return selectEngineWithConsole(name, nil)
+}
+
+func selectEngineWithConsole(name string, consoleSink func(nativeengine.ConsoleMessage)) (browser.Engine, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "strand":
+		return nativeengine.New(nativeengine.Config{ConsoleSink: consoleSink}), nil
+	default:
+		return nil, fmt.Errorf("unknown engine %q (want strand)", name)
+	}
 }
 
 type httpTraceTransport struct {

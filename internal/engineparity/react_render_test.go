@@ -20,13 +20,9 @@ func runProductionReactRenderParity(t *testing.T, engine browser.Engine) {
 	runProductionReactParity(t, engine, true)
 }
 
-func runProductionReactRootParity(t *testing.T, engine browser.Engine) {
-	runProductionReactParity(t, engine, false)
-}
-
 func runProductionReactParity(t *testing.T, engine browser.Engine, render bool) {
 	t.Helper()
-	source, err := os.ReadFile("../v8engine/testdata/react-19.2.7.production.js")
+	source, err := os.ReadFile("testdata/react/react-19.2.7.production.js")
 	if err != nil {
 		t.Fatal(err)
 	}

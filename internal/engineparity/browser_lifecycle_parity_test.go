@@ -708,11 +708,11 @@ func TestStrandAnimationFramesPerformanceClockAndViewportResize(t *testing.T) {
 func TestStrandBootsHTTPViteShapedProductionReactPage(t *testing.T) {
 	files := make(map[string][]byte)
 	for route, path := range map[string]string{
-		"/":                                  "../v8engine/testdata/vite-react/index.html",
-		"/assets/react-19.2.7.production.js": "../v8engine/testdata/react-19.2.7.production.js",
-		"/src/defer.js":                      "../v8engine/testdata/vite-react/src/defer.js",
-		"/src/main.js":                       "../v8engine/testdata/vite-react/src/main.js",
-		"/src/App.js":                        "../v8engine/testdata/vite-react/src/App.js",
+		"/":                                  "testdata/vite-react-http/index.html",
+		"/assets/react-19.2.7.production.js": "testdata/react/react-19.2.7.production.js",
+		"/src/defer.js":                      "testdata/vite-react-http/src/defer.js",
+		"/src/main.js":                       "testdata/vite-react-http/src/main.js",
+		"/src/App.js":                        "testdata/vite-react-http/src/App.js",
 	} {
 		contents, err := os.ReadFile(path)
 		if err != nil {

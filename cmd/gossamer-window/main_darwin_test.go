@@ -4,8 +4,8 @@ package main
 
 import "testing"
 
-func TestSelectEngineSupportsStrandWithoutV8(t *testing.T) {
-	engine, err := selectEngine("strand", "")
+func TestSelectEngineSupportsStrand(t *testing.T) {
+	engine, err := selectEngine("strand")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestDefaultEngineIsStrand(t *testing.T) {
 	if defaultEngineName != "strand" {
 		t.Fatalf("defaultEngineName = %q, want %q", defaultEngineName, "strand")
 	}
-	engine, err := selectEngine(defaultEngineName, "")
+	engine, err := selectEngine(defaultEngineName)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestDefaultEngineIsStrand(t *testing.T) {
 }
 
 func TestSelectEngineRejectsUnknownName(t *testing.T) {
-	if _, err := selectEngine("spark", ""); err == nil {
+	if _, err := selectEngine("spark"); err == nil {
 		t.Fatal("selectEngine accepted an unknown engine")
 	}
 }

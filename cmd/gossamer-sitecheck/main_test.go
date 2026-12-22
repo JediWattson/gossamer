@@ -10,7 +10,7 @@ import (
 )
 
 func TestSelectEngineSupportsStrand(t *testing.T) {
-	engine, err := selectEngine("strand", "")
+	engine, err := selectEngine("strand")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -20,7 +20,7 @@ func TestSelectEngineSupportsStrand(t *testing.T) {
 }
 
 func TestSelectEngineRejectsUnknownName(t *testing.T) {
-	if _, err := selectEngine("spark", ""); err == nil {
+	if _, err := selectEngine("spark"); err == nil {
 		t.Fatal("selectEngine accepted an unknown engine")
 	}
 }

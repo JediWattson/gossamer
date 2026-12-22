@@ -360,7 +360,7 @@ func TestStrandIndeterminateStateIsLiveAndRestylesSynchronously(t *testing.T) {
 func TestStrandReactFlexLayoutGeometryAndDelegatedHitTesting(t *testing.T) {
 	t.Parallel()
 
-	reactBundle, err := os.ReadFile("../v8engine/testdata/react-19.2.7.production.js")
+	reactBundle, err := os.ReadFile("testdata/react/react-19.2.7.production.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestStrandReactFlexLayoutGeometryAndDelegatedHitTesting(t *testing.T) {
 func TestStrandReactPositionedLayoutStackingAndFixedGeometry(t *testing.T) {
 	t.Parallel()
 
-	reactBundle, err := os.ReadFile("../v8engine/testdata/react-19.2.7.production.js")
+	reactBundle, err := os.ReadFile("testdata/react/react-19.2.7.production.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +591,7 @@ func TestStrandReactPositionedLayoutStackingAndFixedGeometry(t *testing.T) {
 func TestStrandCSSOMViewRootScrollAndReactMeasurement(t *testing.T) {
 	t.Parallel()
 
-	reactBundle, err := os.ReadFile("../v8engine/testdata/react-19.2.7.production.js")
+	reactBundle, err := os.ReadFile("testdata/react/react-19.2.7.production.js")
 	if err != nil {
 		t.Fatalf("read React fixture: %v", err)
 	}

@@ -72,22 +72,20 @@ replacement-engine contract.
 
 ## Run and validate
 
-Build the pinned stock V8 checkout once, then open an absolute HTTP(S) URL:
+Launch an absolute HTTP(S) URL with Strand:
 
 ```sh
-tools/v8/bootstrap.sh
-tools/v8/build.sh
-tools/v8/window.sh https://example.com
+go run ./cmd/gossamer-window https://example.com
 ```
 
-Compile the tagged launcher and run the deterministic backend test without
-opening a desktop window:
+Build the launcher and run the deterministic backend tests without opening a
+desktop window:
 
 ```sh
-GOCACHE=/tmp/gossamer-go-cache tools/v8/window.sh --check -count=1
+go test ./cmd/gossamer-window ./internal/window
 ```
 
-The native launcher can write a value-only JSONL frame trace for either engine:
+The native launcher can write a value-only JSONL frame trace:
 
 ```sh
 GOCACHE=/tmp/gossamer-go-cache go run ./cmd/gossamer-window \

@@ -1,35 +1,22 @@
 # Real-site compatibility harness
 
 `gossamer-sitecheck` boots a production web distribution through the real
-Browser/Page pipeline and emits one bounded JSON report. The same command can
-select native Strand or the stock-V8 reference engine, so failures can be
-assigned to the shared browser kernel or to one JavaScript engine without
-changing the fixture.
+Browser/Page pipeline on Strand and emits one bounded JSON report.
 
 Run an already-built distribution with Strand:
 
 ```sh
-GOCACHE=/tmp/gossamer-go-cache go run ./cmd/gossamer-sitecheck \
-  --engine=strand \
+go run ./cmd/gossamer-sitecheck \
   --dist /absolute/path/to/web/dist \
   --viewport-width 1280 \
   --viewport-height 720 \
   --screenshot /tmp/site-strand.png
 ```
 
-Run the same distribution with the pinned stock-V8 build:
-
-```sh
-GOCACHE=/tmp/gossamer-go-cache ./tools/v8/sitecheck.sh \
-  --engine=v8 \
-  --dist /absolute/path/to/web/dist \
-  --screenshot /tmp/site-v8.png
-```
-
 An absolute HTTP or HTTPS URL can replace `--dist`:
 
 ```sh
-go run ./cmd/gossamer-sitecheck --engine=strand https://example.com
+go run ./cmd/gossamer-sitecheck https://example.com
 ```
 
 The report includes navigation/resource/script counters, bounded script

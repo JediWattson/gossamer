@@ -13,7 +13,7 @@ npm run build
 ```
 
 The bundled React sources are MIT licensed; the pinned upstream license is in
-`../../../../v8engine/testdata/react-LICENSE`.
+`../react/react-LICENSE`.
 
 The checked-in production chunks have these SHA-256 values, including their
 trailing newlines:

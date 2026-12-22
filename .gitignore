@@ -1,8 +1,5 @@
-# Stock V8 is fetched and built locally. Only Gossamer's workspace README,
-# exact pin, and build tooling are versioned.
-/third_party/v8/*
-!/third_party/v8/README.md
+/third_party/v8/
 /.cache/
-/tools/v8/react-fixture/node_modules/
+/tools/react-fixture/node_modules/
 /internal/engineparity/testdata/vite-solid/node_modules/
 /internal/engineparity/testdata/vite-react/node_modules/

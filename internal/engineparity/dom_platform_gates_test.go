@@ -1385,7 +1385,7 @@ func TestStrandFormSubmissionNavigatesCachesAndEvictsOldRealm(t *testing.T) {
 func TestStrandReactDOMCompatibilityGate(t *testing.T) {
 	t.Parallel()
 
-	reactBundle, err := os.ReadFile("../v8engine/testdata/react-19.2.7.production.js")
+	reactBundle, err := os.ReadFile("testdata/react/react-19.2.7.production.js")
 	if err != nil {
 		t.Fatalf("read React fixture: %v", err)
 	}

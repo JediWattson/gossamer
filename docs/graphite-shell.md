@@ -89,20 +89,19 @@ opening diagnostics from causing layout or framework resize work.
 Backend-neutral tests assert composition layers, address navigation, exact
 viewport subtraction, coordinate translation, DOM event dispatch, frame
 dimensions, per-tab state, inactive-tab task pumping, and browser-owned Page
-closure. Tagged stock-V8 tests repeat the Graphite input and tab sequences,
-check JavaScript behavior, force V8 collection, close every Page, and require
+closure. Strand parity tests repeat the Graphite input and tab sequences, check
+JavaScript behavior, force per-Realm collection, close every Page, and require
 balanced Realm creation/closure plus zero native ownership.
 
 ```sh
 go test ./internal/window
-tools/v8/window.sh --check -count=1
-tools/v8/gate.sh
+go test -race ./internal/engineparity
 ```
 
-The ordinary macOS build can launch Strand without the V8 build tag:
+Launch Strand directly with:
 
 ```sh
-go run ./cmd/gossamer-window --engine=strand https://example.com
+go run ./cmd/gossamer-window https://example.com
 ```
 
 The shell presents its blank initial frame before pumping navigation tasks, so

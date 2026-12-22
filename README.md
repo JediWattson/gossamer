@@ -4,9 +4,9 @@
 
 Gossamer is an experimental browser engine built from scratch in Go. It can
 fetch a page, tokenize and parse its HTML, build a DOM, load stylesheets and
-images, execute JavaScript in stock V8, compute styles, lay out the document,
-produce a display list, and paint the result to a PNG or an interactive native
-window.
+images, execute JavaScript in Strand (its native Go JavaScript engine), compute
+styles, lay out the document, produce a display list, and paint the result to a
+PNG or an interactive native window.
 
 <p align="center">
   <img src="./example.png" alt="Gossamer rendering example.com at 800 by 600 pixels" width="800">
@@ -20,18 +20,14 @@ backend-neutral display list for screenshots and interactive presentation.
 
 ## Quick start
 
-### Run the Graphite browser with Strand or stock V8
+### Run the Graphite browser with Strand
 
 The interactive browser currently requires:
 
 - Apple Silicon macOS (`arm64`);
 - Go 1.25.3;
 - Xcode and its command-line tools; and
-- Git plus network access for the first V8 checkout and for remote pages.
-
-The pinned V8 source and symbolized profile build currently occupy about 40 GB,
-so reserve at least 45 GB of free disk space. They remain under the ignored
-`third_party/v8` directory and are not committed to the repository.
+- Git plus network access for remote pages.
 
 Clone Gossamer and enter the repository:
 
@@ -40,38 +36,18 @@ git clone https://github.com/JediWattson/gossamer.git
 cd gossamer
 ```
 
-Bootstrap and build the pinned stock V8 checkout once:
+Launch the native Graphite browser with an absolute HTTP or HTTPS URL:
 
 ```sh
-./tools/v8/bootstrap.sh
-./tools/v8/build.sh
+go run ./cmd/gossamer-window https://example.com
 ```
 
-Then launch the native Graphite browser with an absolute HTTP or HTTPS URL:
+Production bundles can be exercised without opening a window. The site
+compatibility harness emits navigation, script, DOM, frame, and
+ownership-teardown diagnostics:
 
 ```sh
-./tools/v8/window.sh https://example.com
-```
-
-The tagged launcher defaults to stock V8. Select the native Strand engine with
-the same Graphite shell and browser kernel:
-
-```sh
-./tools/v8/window.sh --engine=strand https://example.com
-```
-
-Strand does not require V8 to be linked, so a native-only development build can
-also run directly with `go run ./cmd/gossamer-window --engine=strand <url>`.
-Its JavaScript and Web API surface is deliberately smaller than the stock-V8
-reference path.
-
-Production bundles can be exercised without opening a window. The
-engine-selectable site compatibility harness emits navigation, script, DOM,
-frame, and ownership-teardown diagnostics:
-
-```sh
-go run ./cmd/gossamer-sitecheck --engine=strand --dist /absolute/path/to/dist
-./tools/v8/sitecheck.sh --engine=v8 --dist /absolute/path/to/dist
+go run ./cmd/gossamer-sitecheck --dist /absolute/path/to/dist
 ```
 
 Repeatable application interactions are described by product-neutral JSON
@@ -151,12 +127,11 @@ declarative compatibility scenarios remain entirely local.
 See [`docs/site-compatibility.md`](docs/site-compatibility.md) for the report
 contract, screenshot mode, and product-neutral scenario format.
 
-Subsequent launches only need `window.sh`; rerun `build.sh` after changing the
-C++ V8 bridge. URLs containing shell characters such as `&` should be quoted.
+URLs containing shell characters such as `&` should be quoted.
 An optional title can be supplied before the URL:
 
 ```sh
-./tools/v8/window.sh --title "Gossamer Dev" "https://example.com/?mode=dev&panel=1"
+go run ./cmd/gossamer-window --title "Gossamer Dev" "https://example.com/?mode=dev&panel=1"
 ```
 
 The initial page loads asynchronously after the native window opens. Close the
@@ -164,31 +139,25 @@ last tab or press Control-C in the launching terminal to stop the process. Graph
 provides multiple tabs, editable address navigation, back/forward/reload,
 transient root and nested scrollbar overlays, clipboard and IME text input, a
 two-document back-forward cache, and the collapsible engine/kernel telemetry
-rail. Page JavaScript runs in stock V8 while DOM, CSS, layout, browser objects,
+rail. Page JavaScript runs in Strand while DOM, CSS, layout, browser objects,
 regions, and queue ARC stay owned by Go.
 
-Verify the tagged native launcher and backend without opening a window:
+Run the complete Go, Strand, React/Solid, ownership, and teardown test suites
+with:
 
 ```sh
-GOCACHE=/tmp/gossamer-go-cache ./tools/v8/window.sh --check -count=1
-```
-
-Run the complete Go, race-detector, stock-V8, React, ownership, and teardown
-gate with:
-
-```sh
-GOCACHE=/tmp/gossamer-go-cache ./tools/v8/gate.sh
+go test ./...
+go test -race ./internal/engineparity ./internal/nativeengine ./internal/runtime/...
 ```
 
 See
 [`docs/graphite-shell.md`](docs/graphite-shell.md)
 and [`docs/window-backend.md`](docs/window-backend.md).
 
-### Run the Go-only document and rendering pipeline
+### Run the document and rendering pipeline CLI
 
-These commands work without downloading V8. Scripting is disabled in this
-mode, but the same Go loader, DOM, CSS, layout, display-list, and raster paths
-can fetch, inspect, or render a page.
+Scripting is disabled in this CLI mode, while the same Go loader, DOM, CSS,
+layout, display-list, and raster paths fetch, inspect, or render a page.
 
 Fetch a document and print its response body:
 
@@ -311,25 +280,22 @@ tasks, stale navigation generations are rejected, and the final resource task
 queues rendering. The screenshot CLI uses this same path. See
 [`docs/phase-1-navigation.md`](docs/phase-1-navigation.md) for the sequence.
 
-The pre-V8 browser socket is also complete: Page tasks own input hit testing,
+The browser engine socket is complete: Page tasks own input hit testing,
 timers, classic and module-script evaluation, document lifecycle scheduling,
-explicit engine microtask checkpoints,
-opaque callback scheduling, and render invalidation. A replaceable fake engine
-proves the full click-to-paint flow without a JavaScript parser. See
-[`docs/pre-v8-engine-boundary.md`](docs/pre-v8-engine-boundary.md).
+explicit engine microtask checkpoints, opaque callback scheduling, and render
+invalidation.
 
-An optional stock V8 15.2 adapter now occupies that socket on Apple Silicon.
-The pinned, symbolized build keeps JavaScript values under V8 GC while browser
-objects remain under Go regions and queue ARC. Its wrapper layer exposes stable
-numeric node identity, canonical `Document`/`Node`/`Element`/`HTMLElement`/`Text`
-prototypes, namespace-aware creation, selector traversal, inline style, DOM
-`Event` objects, capture/target/bubble dispatch, generic listeners, tree and
-fragment mutation, markup parsing/serialization, attributes, live child
-collections, `classList`, `dataset`, form state, focus, microtasks, and timers
-without passing Go pointers into V8. It also exposes live, read-only
-`getComputedStyle()` declarations for the longhands represented by the current
-style engine; every read crosses the browser host boundary to the current Go
-computed-style snapshot rather than caching values in V8.
+Strand (`internal/nativeengine`, `internal/runtime`, `internal/js/*`) occupies
+that socket in pure Go with zero cgo/V8 dependency. Its region-scoped heap and
+wrapper layer expose stable numeric node identity, canonical
+`Document`/`Node`/`Element`/`HTMLElement`/`Text` prototypes, namespace-aware
+creation, selector traversal, inline style, DOM `Event` objects,
+capture/target/bubble dispatch, generic listeners, tree and fragment mutation,
+markup parsing/serialization, attributes, live child collections, `classList`,
+`dataset`, form state and `FormData`, focus, microtasks, and timers. It also
+exposes live, read-only `getComputedStyle()` declarations for the longhands and
+custom properties represented by the current style engine; every read crosses
+the browser host boundary to the current Go computed-style snapshot.
 The first CSSOM View slice adds fresh `DOMRect` values, live element and
 viewport dimensions, root scrolling, `scrollIntoView()`, translated paint and
 hit testing, and coalesced asynchronous scroll events while reusing the same
@@ -354,31 +320,25 @@ alignment through the same retained geometry and input path.
 The first interactive backend now rasterizes each newly published Page frame
 into a native-owned AppKit front buffer. Cocoa events are normalized into
 value-only records and published through the same ordered Page queue used by
-tests and stock V8; native code never receives a DOM node, V8 handle, or Go
-pointer.
+tests and Strand; native code never receives a DOM node or Go pointer.
 The Graphite shell is composited in Go around that frame. Its chrome consumes
 or translates native events before document hit testing, and its telemetry rail
-reads the same Realm profile used by the ownership gates. Graphite selects
-either engine with `--engine=strand|v8`; Strand is the default, while stock V8
-remains available via `--engine=v8` in `-tags=v8` builds as a compatibility/reference
-path. Switching engines does not move DOM or GUI
-ownership out of Go.
+reads the same Realm profile used by the ownership gates.
 Browser input currently covers click, pointer, keyboard, input, focus, and
 change event families. Profiling covers heap totals, sampled allocations,
 GC callbacks, weak-wrapper collection, wrapper-root region sweeps, callback
-publication, explicit Promise checkpoints, and isolate teardown. Task-created
+publication, explicit Promise checkpoints, and Realm teardown. Task-created
 DOM nodes now begin in short-lived construction regions; after task close they
-survive only through the connected document graph or live V8 wrappers. A
+survive only through the connected document graph or live JS wrappers. A
 framework-shaped churn test proves that synchronous node aliases do not create
-queue ARC claims. A pinned real React 19.2.7 gate additionally proves initial
-render, delegated click and controlled-input updates, unmount, forced GC, and
-Realm teardown against the stock engine. See
-[`docs/stock-v8-integration.md`](docs/stock-v8-integration.md). The expanded
+queue ARC claims. Pinned production React 19.2.7 and Solid 1.9.14 gates
+additionally prove initial render, delegated click and controlled-input
+updates, unmount, forced GC, and Realm teardown on Strand. The expanded
 DOM milestones, including Range, Selection, and mutation-aware traversal, and
 their precise compatibility limits are tracked in
-[`docs/dom-compatibility.md`](docs/dom-compatibility.md). The milestone 26
+[`docs/dom-compatibility.md`](docs/dom-compatibility.md). The conformance
 release gate adds focused Web Platform behavior, cross-Realm transfer, repeated
-form submissions, 200 document replacements, explicit leak assertions, and
+form submissions, document replacements, explicit leak assertions, and
 performance budgets; see
 [`docs/conformance-gate.md`](docs/conformance-gate.md).
 
@@ -404,10 +364,10 @@ performance budgets; see
 - Common implied elements and implied end tags
 - Deterministic DOM dumps for parser development
 - Stable `NodeID` lookup in both directions through an indexed `Document`
-- Optional stock-V8 classic and ES-module execution plus first-slice DOM wrappers on
-  Apple Silicon, including delegated DOM event dispatch, live `NodeList` and
-  `HTMLCollection` views, `classList`, and `dataset`; default builds still
-  render body `<noscript>` fallback
+- Native Strand classic and ES-module execution (including top-level `await`,
+  generators, async generators, and `for await`) plus DOM wrappers, delegated
+  DOM event dispatch, live `NodeList` and `HTMLCollection` views, `classList`,
+  `dataset`, `FormData`, and observers
 
 ### CSS, layout, and paint
 
@@ -534,14 +494,14 @@ performance budgets; see
 | `internal/browser` | Browser/Page ownership, loading, stable-ID mutation scheduling, and frame invalidation |
 | `internal/sitecompat` | Product-neutral boot, paint, and declarative interaction scenarios for production bundles |
 | `internal/window` | Graphite browser shell, backend-neutral interactive loop, copied frame presentation, and normalized native input |
-| `cmd/gossamer-window` | Strand/stock-V8 selectable launcher for the Graphite AppKit shell |
+| `cmd/gossamer-window` | Strand launcher for the Graphite AppKit shell |
 | `cmd/gossamer-scenariocheck` | Deterministic Strand interaction runner driven by a JSON scenario |
 
 ## Current limitations
 
 The following are intentionally still outside the current milestone:
 
-- General Web APIs beyond the current V8 DOM slice, author-defined scrollbar
+- General Web APIs beyond the current Strand DOM slice, author-defined scrollbar
   styling and layout-affecting scrollbar chrome, Clipboard API and clipboard
   DOM events, complete marked-text UI, and non-macOS interactive backends
 - Full HTML error recovery beyond the current table insertion modes and foster
