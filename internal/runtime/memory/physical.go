@@ -148,18 +148,20 @@ func (store *Store) PhysicalStats() PhysicalStats {
 	result.ReservedTypedPayloadBytes = typedPayloads.reservedBytes
 	result.OccupiedTypedPayloadBytes = typedPayloads.occupiedBytes
 	result.PayloadBytes += typedPayloads.reservedBytes
+	shapePropStorage := make(map[unsafe.Pointer]struct{})
 	result.ShapeCount = uint64(len(store.shapes))
 	result.ShapeTableBytes = sliceCapacityBytes(store.shapes)
 	for index := range store.shapes {
 		shape := &store.shapes[index]
-		result.ShapeTableBytes += sliceCapacityBytes(shape.props)
+		result.ShapeTableBytes += uniqueSliceCapacityBytes(shape.props, shapePropStorage)
 		result.ShapeTransitionEntries += uint64(len(shape.transitions)) + uint64(len(shape.semanticTransitions))
 	}
+	contextBindingStorage := make(map[unsafe.Pointer]struct{})
 	result.ContextLayoutCount = uint64(len(store.contextLayouts))
 	result.ContextLayoutBytes = sliceCapacityBytes(store.contextLayouts)
 	for index := range store.contextLayouts {
 		layout := &store.contextLayouts[index]
-		result.ContextLayoutBytes += sliceCapacityBytes(layout.bindings)
+		result.ContextLayoutBytes += uniqueSliceCapacityBytes(layout.bindings, contextBindingStorage)
 		result.ContextTransitionEntries += uint64(len(layout.transitions)) + uint64(len(layout.semanticTransitions))
 	}
 	result.OverflowRefEntries = uint64(len(store.overflowRefs))

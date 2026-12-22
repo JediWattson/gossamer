@@ -18,6 +18,7 @@ type cachedBytecode struct {
 	code         []byte
 	instructions []Instruction
 	propertyIC   []atomic.Uint64
+	icStoreID    atomic.Uint64
 	referenced   bool
 }
 

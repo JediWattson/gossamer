@@ -3,7 +3,15 @@ package runtime
 import (
 	"fmt"
 	"strings"
+	"sync"
 )
+
+type verifyScratch struct {
+	depths []int32
+	queue  []uint32
+}
+
+var verifyScratchPool sync.Pool
 
 // VerifyBytecode validates operands, branch targets, handler targets, stack
 // requirements, join depths, and reachable fallthrough without executing the
@@ -92,12 +100,49 @@ func verifyInstructions(instructions []Instruction, constantCount int) error {
 		}
 	}
 
-	depths := map[int]int{0: 0}
-	queue := []int{0}
-	for len(queue) != 0 {
-		index := queue[0]
-		queue = queue[1:]
-		depth := depths[index]
+	var stackDepths [64]int32
+	var stackQueue [64]uint32
+	var depths []int32
+	var queue []uint32
+	var pooled *verifyScratch
+	if len(instructions) <= len(stackDepths) {
+		depths = stackDepths[:len(instructions)]
+		queue = stackQueue[:0]
+	} else {
+		if cached := verifyScratchPool.Get(); cached != nil {
+			pooled = cached.(*verifyScratch)
+		} else {
+			pooled = &verifyScratch{}
+		}
+		if cap(pooled.depths) < len(instructions) {
+			pooled.depths = make([]int32, len(instructions))
+		} else {
+			pooled.depths = pooled.depths[:len(instructions)]
+		}
+		if cap(pooled.queue) < len(instructions) {
+			pooled.queue = make([]uint32, 0, len(instructions))
+		} else {
+			pooled.queue = pooled.queue[:0]
+		}
+		depths = pooled.depths
+		queue = pooled.queue
+		defer func() {
+			pooled.queue = queue[:0]
+			if cap(pooled.depths) <= 1<<18 {
+				verifyScratchPool.Put(pooled)
+			}
+		}()
+	}
+	for i := range depths {
+		depths[i] = -1
+	}
+	depths[0] = 0
+	queue = append(queue, 0)
+	head := 0
+	for head < len(queue) {
+		index := int(queue[head])
+		head++
+		depth := int(depths[index])
 		instruction := instructions[index]
 		required, delta, terminal, err := instructionStackEffect(instruction)
 		if err != nil {
@@ -112,7 +157,7 @@ func verifyInstructions(instructions []Instruction, constantCount int) error {
 		}
 
 		if instruction.Op == OpEnterTry {
-			if err := mergeStackDepth(depths, &queue, int(instruction.A), depth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, int(instruction.A), depth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 		}
@@ -121,7 +166,7 @@ func verifyInstructions(instructions []Instruction, constantCount int) error {
 		}
 		switch instruction.Op {
 		case OpJump, OpBreak, OpContinue:
-			if err := mergeStackDepth(depths, &queue, int(instruction.A), nextDepth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, int(instruction.A), nextDepth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 		case OpJumpIfTrue, OpJumpIfFalse, OpJumpIfNullish,
@@ -129,30 +174,30 @@ func verifyInstructions(instructions []Instruction, constantCount int) error {
 			OpJumpIfBindingPropertyTrue, OpJumpIfBindingPropertyFalse,
 			OpJumpIfThisPropertyTrue, OpJumpIfThisPropertyFalse,
 			OpJumpIfPropertyConstantTrue, OpJumpIfPropertyConstantFalse:
-			if err := mergeStackDepth(depths, &queue, int(instruction.A), nextDepth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, int(instruction.A), nextDepth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 			if index+1 >= len(instructions) {
 				return fmt.Errorf("%w: instruction %d can fall off Function", ErrInvalidBytecode, index)
 			}
-			if err := mergeStackDepth(depths, &queue, index+1, nextDepth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, index+1, nextDepth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 		case OpLogicalAndValue, OpLogicalOrValue, OpLogicalNullishValue:
-			if err := mergeStackDepth(depths, &queue, int(instruction.A), depth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, int(instruction.A), depth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 			if index+1 >= len(instructions) {
 				return fmt.Errorf("%w: instruction %d can fall off Function", ErrInvalidBytecode, index)
 			}
-			if err := mergeStackDepth(depths, &queue, index+1, nextDepth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, index+1, nextDepth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 		default:
 			if index+1 >= len(instructions) {
 				return fmt.Errorf("%w: instruction %d can fall off Function", ErrInvalidBytecode, index)
 			}
-			if err := mergeStackDepth(depths, &queue, index+1, nextDepth); err != nil {
+			if queue, err = mergeStackDepth(depths, queue, index+1, nextDepth); err != nil {
 				return fmt.Errorf("instruction %d %s: %w", index, instruction.Op, err)
 			}
 		}
@@ -160,16 +205,15 @@ func verifyInstructions(instructions []Instruction, constantCount int) error {
 	return nil
 }
 
-func mergeStackDepth(depths map[int]int, queue *[]int, target, depth int) error {
-	if current, exists := depths[target]; exists {
-		if current != depth {
-			return fmt.Errorf("%w: instruction %d joins stack depths %d and %d", ErrInvalidBytecode, target, current, depth)
+func mergeStackDepth(depths []int32, queue []uint32, target, depth int) ([]uint32, error) {
+	if current := depths[target]; current >= 0 {
+		if int(current) != depth {
+			return queue, fmt.Errorf("%w: instruction %d joins stack depths %d and %d", ErrInvalidBytecode, target, current, depth)
 		}
-		return nil
+		return queue, nil
 	}
-	depths[target] = depth
-	*queue = append(*queue, target)
-	return nil
+	depths[target] = int32(depth)
+	return append(queue, uint32(target)), nil
 }
 
 func instructionStackEffect(instruction Instruction) (required, delta int, terminal bool, err error) {

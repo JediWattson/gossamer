@@ -94,6 +94,7 @@ type objectShape struct {
 	parent              uint32
 	slotCount           uint32
 	hasInternalProxy    bool
+	sharedTail          bool
 	props               []shapeProperty
 	transitions         map[shapeTransitionKey]uint32
 	semanticTransitions map[shapeSemanticTransitionKey]uint32
@@ -212,13 +213,16 @@ func (store *Store) transitionShapeLocked(parentID uint32, name Ref, key propert
 		if len(cand.props) == last+1 {
 			oldName := cand.props[last].name
 			delete(parent.transitions, shapeTransitionKey{name: oldName, flags: flags})
-			copy(cand.props, parent.props)
-			cand.props[last] = shapeProperty{
+			fresh := make([]shapeProperty, last+1)
+			copy(fresh, parent.props)
+			fresh[last] = shapeProperty{
 				name:   name,
 				key:    key,
 				offset: parent.slotCount,
 				flags:  flags,
 			}
+			cand.props = fresh
+			cand.sharedTail = false
 			cand.hasInternalProxy = parent.hasInternalProxy || (key.kind == HeapString && key.text == internalProxyTargetPropertyName)
 			cand.lookup = nil
 			clear(cand.transitions)
@@ -235,9 +239,30 @@ func (store *Store) transitionShapeLocked(parentID uint32, name Ref, key propert
 		offset: parent.slotCount,
 		flags:  flags,
 	}
-	props := make([]shapeProperty, len(parent.props)+1)
-	copy(props, parent.props)
-	props[len(parent.props)] = prop
+	last := len(parent.props)
+	var props []shapeProperty
+	if !parent.sharedTail && last < cap(parent.props) {
+		parent.sharedTail = true
+		props = parent.props[:last+1]
+		props[last] = prop
+	} else {
+		nextCap := cap(parent.props) * 2
+		if nextCap < 8 {
+			nextCap = 8
+		}
+		if nextCap < last+1 {
+			nextCap = last + 1
+		}
+		props = make([]shapeProperty, last+1, nextCap)
+		copy(props, parent.props)
+		props[last] = prop
+	}
+	var inheritedLookup map[propertyKey]uint32
+	if parent.lookup != nil && len(parent.transitions) == 0 {
+		inheritedLookup = parent.lookup
+		parent.lookup = nil
+		inheritedLookup[key] = uint32(last)
+	}
 	nextID := uint32(len(store.shapes))
 	hasProxy := parent.hasInternalProxy || (key.kind == HeapString && key.text == internalProxyTargetPropertyName)
 	store.shapes = append(store.shapes, objectShape{
@@ -245,6 +270,7 @@ func (store *Store) transitionShapeLocked(parentID uint32, name Ref, key propert
 		slotCount:        parent.slotCount + prop.valueCount(),
 		hasInternalProxy: hasProxy,
 		props:            props,
+		lookup:           inheritedLookup,
 	})
 	parent = &store.shapes[parentID]
 	if parent.transitions == nil {

@@ -353,21 +353,282 @@ func (store *Store) resolveBindingValueLocked(owner ownership.OwnerID, context R
 		}
 		return store.unpackValueLocked(ctx.values[desc.offset]), nil
 	}
-	if seen == nil {
-		seen = make(map[bindingLocation]struct{})
-	}
-	location := bindingLocation{context: context, index: index}
-	if _, duplicate := seen[location]; duplicate {
-		return Value{}, ErrBindingCycle
-	}
-	seen[location] = struct{}{}
 	target := store.unpackRefLocked(ctx.values[desc.offset])
 	targetName := store.unpackRefLocked(ctx.values[desc.offset+1])
 	targetContext, _, targetSlot, targetIndex, err := store.resolveBindingSlotLocked(owner, target, targetName)
 	if err != nil {
 		return Value{}, err
 	}
+	if seen == nil {
+		targetCtx := targetSlot.context()
+		targetDesc := store.contextLayoutAt(targetCtx.layout).bindings[targetIndex]
+		if !targetDesc.indirect {
+			if targetCtx.values[targetDesc.offset] == compactUninitialized {
+				return Value{}, fmt.Errorf("%w: %q", ErrBindingUninitialized, targetDesc.text)
+			}
+			return store.unpackValueLocked(targetCtx.values[targetDesc.offset]), nil
+		}
+		seen = make(map[bindingLocation]struct{}, 4)
+		seen[bindingLocation{context: context, index: index}] = struct{}{}
+	} else {
+		location := bindingLocation{context: context, index: index}
+		if _, duplicate := seen[location]; duplicate {
+			return Value{}, ErrBindingCycle
+		}
+		seen[location] = struct{}{}
+	}
 	return store.resolveBindingValueLocked(owner, targetContext, targetSlot, targetIndex, seen)
+}
+
+const (
+	bindingICValidBit  uint64 = 1 << 63
+	bindingICHopOneBit uint64 = 1 << 62
+	bindingICFieldMask uint64 = 0xffffff
+)
+
+func packBindingICHint(hops int, startLayout uint32, index int) uint64 {
+	if index < 0 || uint64(index) > bindingICFieldMask {
+		return 0
+	}
+	if hops == 0 {
+		return bindingICValidBit | uint64(index)
+	}
+	if hops == 1 && uint64(startLayout) <= bindingICFieldMask {
+		return bindingICValidBit | bindingICHopOneBit | (uint64(startLayout) << 24) | uint64(index)
+	}
+	return 0
+}
+
+// ResolveBindingIC resolves a lexical binding using an optional packed inline
+// cache hint. On a 0-hop or 1-hop hit it skips context-chain walks and map
+// lookups inside a single Store lock; on miss it resolves normally and returns
+// an updated hint for future calls.
+func (store *Store) ResolveBindingIC(owner ownership.OwnerID, context, name Ref, hint uint64, allowMultiHop bool) (BindingLocation, Value, bool, uint64, error) {
+	if store == nil {
+		return BindingLocation{}, Value{}, false, hint, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	_, startSlot, err := store.readSlotLocked(owner, context)
+	if err != nil {
+		return BindingLocation{}, Value{}, false, hint, err
+	}
+	if startSlot.Kind != HeapContext {
+		return BindingLocation{}, Value{}, false, hint, typeError(context, startSlot.Kind, HeapContext)
+	}
+	startLayout := startSlot.context().layout
+	nameText := ""
+	nameLoaded := false
+	loadNameText := func() (string, error) {
+		if !nameLoaded {
+			var nameErr error
+			nameText, nameErr = store.stringTextLocked(owner, name, false)
+			if nameErr != nil {
+				return "", nameErr
+			}
+			nameLoaded = true
+		}
+		return nameText, nil
+	}
+	if hint&bindingICValidBit != 0 {
+		idx := uint32(hint & bindingICFieldMask)
+		if hint&bindingICHopOneBit == 0 {
+			layout := store.contextLayoutAt(startLayout)
+			if uint64(idx) < uint64(len(layout.bindings)) {
+				desc := layout.bindings[idx]
+				matched := desc.name == name
+				if !matched {
+					text, textErr := loadNameText()
+					if textErr != nil {
+						return BindingLocation{}, Value{}, false, hint, textErr
+					}
+					matched = desc.text == text
+				}
+				if matched {
+					val, valErr := store.resolveBindingValueLocked(owner, context, startSlot, int(idx), nil)
+					return BindingLocation{Context: context, Index: idx}, val, true, hint, valErr
+				}
+			}
+		} else if allowMultiHop {
+			expectedStart := uint32((hint >> 24) & bindingICFieldMask)
+			if startLayout == expectedStart {
+				parentVal := store.unpackValueLocked(startSlot.context().parent)
+				if parentVal.IsRef() {
+					parentRef := parentVal.Ref()
+					if _, parentSlot, pErr := store.readSlotLocked(owner, parentRef); pErr == nil && parentSlot.Kind == HeapContext {
+						pLayout := store.contextLayoutAt(parentSlot.context().layout)
+						if uint64(idx) < uint64(len(pLayout.bindings)) {
+							desc := pLayout.bindings[idx]
+							matched := desc.name == name
+							if !matched {
+								text, textErr := loadNameText()
+								if textErr != nil {
+									return BindingLocation{}, Value{}, false, hint, textErr
+								}
+								matched = desc.text == text
+							}
+							if matched {
+								val, valErr := store.resolveBindingValueLocked(owner, parentRef, parentSlot, int(idx), nil)
+								return BindingLocation{Context: parentRef, Index: idx}, val, true, hint, valErr
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	text, err := loadNameText()
+	if err != nil {
+		return BindingLocation{}, Value{}, false, hint, err
+	}
+	current := context
+	slot := startSlot
+	hops := 0
+	for {
+		index, findErr := store.findBindingRefLocked(slot, name, text)
+		if findErr != nil {
+			return BindingLocation{}, Value{}, false, hint, findErr
+		}
+		if index >= 0 {
+			newHint := hint
+			if hops == 0 || (hops == 1 && allowMultiHop) {
+				if packed := packBindingICHint(hops, startLayout, index); packed != 0 {
+					newHint = packed
+				}
+			}
+			val, valErr := store.resolveBindingValueLocked(owner, current, slot, index, nil)
+			return BindingLocation{Context: current, Index: uint32(index)}, val, true, newHint, valErr
+		}
+		parent := store.unpackValueLocked(slot.context().parent)
+		if parent.Kind() == ValueNull {
+			return BindingLocation{}, Value{}, false, hint, nil
+		}
+		current = parent.Ref()
+		hops++
+		_, slot, err = store.readSlotLocked(owner, current)
+		if err != nil {
+			return BindingLocation{}, Value{}, false, hint, err
+		}
+		if slot.Kind != HeapContext {
+			return BindingLocation{}, Value{}, false, hint, typeError(current, slot.Kind, HeapContext)
+		}
+	}
+}
+
+// SetBindingIC updates a lexical binding using an optional packed inline cache
+// hint, returning whether the binding existed in the Context chain and an
+// updated hint for future calls.
+func (store *Store) SetBindingIC(owner ownership.OwnerID, context, name Ref, value Value, hint uint64, allowMultiHop bool) (BindingLocation, bool, uint64, error) {
+	if store == nil {
+		return BindingLocation{}, false, hint, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	startRegion, startSlot, err := store.readSlotLocked(owner, context)
+	if err != nil {
+		return BindingLocation{}, false, hint, err
+	}
+	if startSlot.Kind != HeapContext {
+		return BindingLocation{}, false, hint, typeError(context, startSlot.Kind, HeapContext)
+	}
+	startLayout := startSlot.context().layout
+	nameText := ""
+	nameLoaded := false
+	loadNameText := func() (string, error) {
+		if !nameLoaded {
+			var nameErr error
+			nameText, nameErr = store.stringTextLocked(owner, name, false)
+			if nameErr != nil {
+				return "", nameErr
+			}
+			nameLoaded = true
+		}
+		return nameText, nil
+	}
+	if hint&bindingICValidBit != 0 {
+		idx := uint32(hint & bindingICFieldMask)
+		if hint&bindingICHopOneBit == 0 {
+			layout := store.contextLayoutAt(startLayout)
+			if uint64(idx) < uint64(len(layout.bindings)) {
+				desc := layout.bindings[idx]
+				matched := desc.name == name
+				if !matched {
+					text, textErr := loadNameText()
+					if textErr != nil {
+						return BindingLocation{}, false, hint, textErr
+					}
+					matched = desc.text == text
+				}
+				if matched {
+					loc := BindingLocation{Context: context, Index: idx}
+					return loc, true, hint, store.setBindingLocationLocked(owner, loc, startRegion, startSlot, value)
+				}
+			}
+		} else if allowMultiHop {
+			expectedStart := uint32((hint >> 24) & bindingICFieldMask)
+			if startLayout == expectedStart {
+				parentVal := store.unpackValueLocked(startSlot.context().parent)
+				if parentVal.IsRef() {
+					parentRef := parentVal.Ref()
+					if parentRegion, parentSlot, pErr := store.readSlotLocked(owner, parentRef); pErr == nil && parentSlot.Kind == HeapContext {
+						pLayout := store.contextLayoutAt(parentSlot.context().layout)
+						if uint64(idx) < uint64(len(pLayout.bindings)) {
+							desc := pLayout.bindings[idx]
+							matched := desc.name == name
+							if !matched {
+								text, textErr := loadNameText()
+								if textErr != nil {
+									return BindingLocation{}, false, hint, textErr
+								}
+								matched = desc.text == text
+							}
+							if matched {
+								loc := BindingLocation{Context: parentRef, Index: idx}
+								return loc, true, hint, store.setBindingLocationLocked(owner, loc, parentRegion, parentSlot, value)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	text, err := loadNameText()
+	if err != nil {
+		return BindingLocation{}, false, hint, err
+	}
+	current := context
+	region := startRegion
+	slot := startSlot
+	hops := 0
+	for {
+		index, findErr := store.findBindingRefLocked(slot, name, text)
+		if findErr != nil {
+			return BindingLocation{}, false, hint, findErr
+		}
+		if index >= 0 {
+			newHint := hint
+			if hops == 0 || (hops == 1 && allowMultiHop) {
+				if packed := packBindingICHint(hops, startLayout, index); packed != 0 {
+					newHint = packed
+				}
+			}
+			loc := BindingLocation{Context: current, Index: uint32(index)}
+			return loc, true, newHint, store.setBindingLocationLocked(owner, loc, region, slot, value)
+		}
+		parent := store.unpackValueLocked(slot.context().parent)
+		if parent.Kind() == ValueNull {
+			return BindingLocation{}, false, hint, nil
+		}
+		current = parent.Ref()
+		hops++
+		region, slot, err = store.readSlotLocked(owner, current)
+		if err != nil {
+			return BindingLocation{}, false, hint, err
+		}
+		if slot.Kind != HeapContext {
+			return BindingLocation{}, false, hint, typeError(current, slot.Kind, HeapContext)
+		}
+	}
 }
 
 func (store *Store) resolveBindingSlotLocked(owner ownership.OwnerID, context Ref, name Ref) (Ref, *Region, *Slot, int, error) {

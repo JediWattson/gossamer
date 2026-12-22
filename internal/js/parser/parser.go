@@ -5,6 +5,7 @@ package parser
 import (
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/JediWattson/gossamer/internal/js/ast"
 	"github.com/JediWattson/gossamer/internal/js/lexer"
@@ -40,12 +41,31 @@ type classScope struct {
 	superBinding string
 }
 
+const maxPooledTokenCap = 1 << 19
+
+var tokenBufferPool sync.Pool
+
 func Parse(source string) (*ast.Script, error) {
-	tokens, err := lexer.Lex(source)
+	var pooled []lexer.Token
+	if cached := tokenBufferPool.Get(); cached != nil {
+		pooled = *cached.(*[]lexer.Token)
+	}
+	tokens, err := lexer.LexInto(source, pooled)
 	if err != nil {
+		if cap(pooled) > 0 && cap(pooled) <= maxPooledTokenCap {
+			clear(pooled[:cap(pooled)])
+			buf := pooled[:0]
+			tokenBufferPool.Put(&buf)
+		}
 		return nil, err
 	}
-	return ParseTokens(tokens)
+	script, parseErr := ParseTokens(tokens)
+	if cap(tokens) <= maxPooledTokenCap {
+		clear(tokens)
+		buf := tokens[:0]
+		tokenBufferPool.Put(&buf)
+	}
+	return script, parseErr
 }
 
 func ParseTokens(tokens []lexer.Token) (*ast.Script, error) {

@@ -2,6 +2,7 @@ package lexer_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -294,4 +295,67 @@ func FuzzLexNeverPanicsAndSpansStayOrdered(f *testing.F) {
 			t.Fatal("invalid UTF-8 was accepted")
 		}
 	})
+}
+
+func TestForEachSurfaceTokenMatchesLexSurface(t *testing.T) {
+	t.Parallel()
+
+	source := `import React, { useState } from "./vendor.js";
+	export { helper } from "../shared/helper.js";
+	const f = (a, b) => a?.82:1 + b?.c ?? 0x10;
+	const lazy = () => import("./lazy.js");
+	const tpl = ` + "`hello ${a ? \"x\" : 'y'}!`" + `;`
+	want, err := lexer.LexSurface(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []lexer.Token
+	if err := lexer.ForEachSurfaceToken(source, func(token lexer.Token) bool {
+		got = append(got, token)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want)-1 { // EOF omitted by ForEachSurfaceToken
+		t.Fatalf("streamed %d tokens, want %d", len(got), len(want)-1)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("token %d = %#v, want %#v", i, got[i], want[i])
+		}
+	}
+}
+
+func BenchmarkForEachSurfaceToken(b *testing.B) {
+	snippet := `import {a,b,c} from "./m.js";function f(x,y){const s="plain-string";return x===y?a(x+1,s):b?.(y??0);}`
+	source := strings.Repeat(snippet, 400)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		if err := lexer.ForEachSurfaceToken(source, func(token lexer.Token) bool {
+			count++
+			return true
+		}); err != nil {
+			b.Fatal(err)
+		}
+		if count == 0 {
+			b.Fatal("empty token stream")
+		}
+	}
+}
+
+func BenchmarkLexInto(b *testing.B) {
+	snippet := `function f(x,y){const s="plain-string";return x===y?a(x+1,s):b?.(y??0);}`
+	source := strings.Repeat(snippet, 400)
+	var buf []lexer.Token
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		var err error
+		buf, err = lexer.LexInto(source, buf[:0])
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
 }

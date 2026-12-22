@@ -296,3 +296,195 @@ func BenchmarkInterpreterPropertyIC(b *testing.B) {
 		b.Fatal(err)
 	}
 }
+
+func TestBindingInlineCachesPreserveShadowingIndirectImportsAndCrossStoreIsolation(t *testing.T) {
+	t.Parallel()
+
+	sharedInterpreter := NewInterpreter(InterpreterConfig{})
+	// Reads binding[0] ("x"), adds binding[1] ("step"), stores back into "x", and returns "x".
+	code := Assemble(
+		Instruction{Op: OpLoadBinding, A: 0},
+		Instruction{Op: OpLoadBinding, A: 1},
+		Instruction{Op: OpAdd},
+		Instruction{Op: OpStoreBinding, A: 0, B: 0},
+		Instruction{Op: OpReturn},
+	)
+
+	// Realm 1 exercises 0-hop, 1-hop, shadowed inner scope, and indirect binding targets.
+	realm1, err := NewRealm(9911, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer realm1.Close()
+
+	_, err = realm1.EnqueueTask(func(tc *TaskContext) error {
+		if _, err := sharedInterpreter.Bootstrap(tc); err != nil {
+			return err
+		}
+		kX, _ := tc.NewString("x")
+		kStep, _ := tc.NewString("step")
+		kOther, _ := tc.NewString("other")
+
+		exportCtx, _ := tc.NewContext(memory.NullValue())
+		_ = tc.DeclareBinding(exportCtx, kStep, false)
+		_ = tc.InitializeBinding(exportCtx, kStep, memory.NumberValue(5))
+
+		moduleCtx, _ := tc.NewContext(memory.NullValue())
+		_ = tc.DeclareBinding(moduleCtx, kX, true)
+		_ = tc.InitializeBinding(moduleCtx, kX, memory.NumberValue(10))
+		_ = tc.Realm.Store().DeclareIndirectBinding(tc.Owner, moduleCtx, kStep, exportCtx, kStep)
+
+		// Child context without "x"/"step" (1-hop read/write + 1-hop indirect read).
+		childCtx, _ := tc.NewContext(memory.RefValue(moduleCtx))
+		_ = tc.DeclareBinding(childCtx, kOther, true)
+		_ = tc.InitializeBinding(childCtx, kOther, memory.NumberValue(99))
+
+		// Shadowed child context declaring its own "x" (0-hop must override cached 1-hop).
+		shadowCtx, _ := tc.NewContext(memory.RefValue(moduleCtx))
+		_ = tc.DeclareBinding(shadowCtx, kX, true)
+		_ = tc.InitializeBinding(shadowCtx, kX, memory.NumberValue(100))
+
+		// Use distinct String Refs for function constants to verify name-text matching too.
+		fnKX, _ := tc.NewString("x")
+		fnKStep, _ := tc.NewString("step")
+		consts := []memory.Value{memory.RefValue(fnKX), memory.RefValue(fnKStep)}
+
+		fnChild, err := tc.NewBytecodeFunction(memory.NullValue(), memory.RefValue(childCtx), 0, code, consts)
+		if err != nil {
+			return err
+		}
+		fnShadow, err := tc.NewBytecodeFunction(memory.NullValue(), memory.RefValue(shadowCtx), 0, code, consts)
+		if err != nil {
+			return err
+		}
+
+		// Warm 1-hop IC twice on fnChild.
+		for want := 15.0; want <= 20.0; want += 5.0 {
+			got, err := sharedInterpreter.ExecuteWithoutCheckpoint(tc, fnChild)
+			if err != nil {
+				return err
+			}
+			if got.Kind() != memory.ValueNumber || got.Number() != want {
+				t.Fatalf("fnChild = %v, want %v", got, want)
+			}
+		}
+		// Shadowed environment shares the same cachedBytecode and must hit its own "x".
+		gotShadow, err := sharedInterpreter.ExecuteWithoutCheckpoint(tc, fnShadow)
+		if err != nil {
+			return err
+		}
+		if gotShadow.Kind() != memory.ValueNumber || gotShadow.Number() != 105 {
+			t.Fatalf("fnShadow = %v, want 105", gotShadow)
+		}
+		// Verify moduleCtx.x was NOT overwritten by fnShadow.
+		gotModX, found, err := tc.ResolveBinding(moduleCtx, kX)
+		if err != nil || !found || gotModX.Number() != 20 {
+			t.Fatalf("moduleCtx.x = %v (found=%v, err=%v), want 20", gotModX, found, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := realm1.RunOne(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Realm 2 uses the SAME sharedInterpreter with an independent Store/layout table
+	// where the child context shadows "x" at layout IDs that could collide with Realm 1.
+	realm2, err := NewRealm(9912, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer realm2.Close()
+
+	_, err = realm2.EnqueueTask(func(tc *TaskContext) error {
+		if _, err := sharedInterpreter.Bootstrap(tc); err != nil {
+			return err
+		}
+		kX, _ := tc.NewString("x")
+		kStep, _ := tc.NewString("step")
+		outerCtx, _ := tc.NewContext(memory.NullValue())
+		_ = tc.DeclareBinding(outerCtx, kX, true)
+		_ = tc.InitializeBinding(outerCtx, kX, memory.NumberValue(1))
+		_ = tc.DeclareBinding(outerCtx, kStep, false)
+		_ = tc.InitializeBinding(outerCtx, kStep, memory.NumberValue(2))
+		innerCtx, _ := tc.NewContext(memory.RefValue(outerCtx))
+		_ = tc.DeclareBinding(innerCtx, kX, true)
+		_ = tc.InitializeBinding(innerCtx, kX, memory.NumberValue(50))
+
+		fn, err := tc.NewBytecodeFunction(memory.NullValue(), memory.RefValue(innerCtx), 0, code, []memory.Value{memory.RefValue(kX), memory.RefValue(kStep)})
+		if err != nil {
+			return err
+		}
+		got, err := sharedInterpreter.ExecuteWithoutCheckpoint(tc, fn)
+		if err != nil {
+			return err
+		}
+		if got.Kind() != memory.ValueNumber || got.Number() != 52 {
+			t.Fatalf("realm2 fn = %v, want 52", got)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := realm2.RunOne(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkInterpreterBindingIC(b *testing.B) {
+	realm, err := NewRealm(9913, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer realm.Close()
+	interpreter := NewInterpreter(InterpreterConfig{MaxInstructions: 1_000_000_000})
+
+	// Tight cross-call closure updating a 1-hop outer binding using an indirect import binding:
+	// counter = counter + step
+	code := Assemble(
+		Instruction{Op: OpLoadBinding, A: 0},
+		Instruction{Op: OpLoadBinding, A: 1},
+		Instruction{Op: OpAdd},
+		Instruction{Op: OpStoreBinding, A: 0, B: 0},
+		Instruction{Op: OpReturn},
+	)
+
+	_, err = realm.EnqueueTask(func(tc *TaskContext) error {
+		if _, err := interpreter.Bootstrap(tc); err != nil {
+			return err
+		}
+		kCounter, _ := tc.NewString("counter")
+		kStep, _ := tc.NewString("step")
+		exportCtx, _ := tc.NewContext(memory.NullValue())
+		_ = tc.DeclareBinding(exportCtx, kStep, false)
+		_ = tc.InitializeBinding(exportCtx, kStep, memory.NumberValue(1))
+
+		moduleCtx, _ := tc.NewContext(memory.NullValue())
+		_ = tc.DeclareBinding(moduleCtx, kCounter, true)
+		_ = tc.InitializeBinding(moduleCtx, kCounter, memory.NumberValue(0))
+		_ = tc.Realm.Store().DeclareIndirectBinding(tc.Owner, moduleCtx, kStep, exportCtx, kStep)
+
+		closureCtx, _ := tc.NewContext(memory.RefValue(moduleCtx))
+		fn, err := tc.NewBytecodeFunction(memory.NullValue(), memory.RefValue(closureCtx), 0, code, []memory.Value{memory.RefValue(kCounter), memory.RefValue(kStep)})
+		if err != nil {
+			return err
+		}
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if _, err := interpreter.ExecuteWithoutCheckpoint(tc, fn); err != nil {
+				b.Fatal(err)
+			}
+		}
+		b.StopTimer()
+		return nil
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := realm.RunOne(context.Background()); err != nil {
+		b.Fatal(err)
+	}
+}

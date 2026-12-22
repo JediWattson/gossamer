@@ -98,107 +98,150 @@ func resolveModuleSpecifier(referrer, specifier string) (*url.URL, error) {
 	return resolved, nil
 }
 
-type moduleLexemeKind uint8
-
-const (
-	moduleIdentifier moduleLexemeKind = iota + 1
-	moduleString
-	modulePunctuator
-)
-
-type moduleLexeme struct {
-	kind moduleLexemeKind
-	text string
-}
-
 func moduleSpecifiers(source string) ([]string, error) {
-	tokens, err := lexModuleSurface(source)
-	if err != nil {
-		return nil, err
-	}
 	var result []string
 	braceDepth := 0
 	parenDepth := 0
-	for index := 0; index < len(tokens); index++ {
-		token := tokens[index]
-		if token.kind == modulePunctuator {
-			switch token.text {
-			case "{":
-				braceDepth++
-			case "}":
-				if braceDepth > 0 {
-					braceDepth--
-				}
-			case "(":
-				parenDepth++
-			case ")":
-				if parenDepth > 0 {
-					parenDepth--
-				}
+	// Track dynamic import("specifier") at any depth:
+	// 0 = idle, 1 = saw import, 2 = saw import(, 3 = saw import("spec"
+	dynState := 0
+	var dynSpec string
+	// Track top-level import/export clauses:
+	// clauseMode: 0 = none, 1 = right after top-level import, 2 = right after top-level export,
+	// 3 = scanning clause for `from`, 4 = saw `from` at top-level waiting for string.
+	clauseMode := 0
+	err := lexer.ForEachSurfaceToken(source, func(token lexer.Token) bool {
+		// Dynamic import("...") state machine runs at every nesting depth.
+		switch dynState {
+		case 1:
+			if token.Kind == lexer.LeftParen {
+				dynState = 2
+			} else if token.Kind == lexer.Import {
+				dynState = 1
+			} else {
+				dynState = 0
 			}
-			continue
-		}
-		if token.kind != moduleIdentifier || (token.text != "import" && token.text != "export") {
-			continue
-		}
-		if token.text == "import" && index+1 < len(tokens) {
-			next := tokens[index+1]
-			if next.kind == modulePunctuator && next.text == "(" {
-				if index+3 < len(tokens) && tokens[index+2].kind == moduleString &&
-					tokens[index+3].kind == modulePunctuator && tokens[index+3].text == ")" {
-					result = append(result, tokens[index+2].text)
-				}
-				continue
+		case 2:
+			if token.Kind == lexer.String || token.Kind == lexer.TemplateTail {
+				dynSpec = token.Text
+				dynState = 3
+			} else if token.Kind == lexer.Import {
+				dynState = 1
+			} else {
+				dynState = 0
 			}
-		}
-		if braceDepth != 0 || parenDepth != 0 {
-			continue
-		}
-		if token.text == "import" && index+1 < len(tokens) {
-			next := tokens[index+1]
-			if next.kind == moduleString {
-				result = append(result, next.text)
-				index++
-				continue
+		case 3:
+			if token.Kind == lexer.RightParen {
+				result = append(result, dynSpec)
+				dynState = 0
+			} else if token.Kind == lexer.Import {
+				dynState = 1
+			} else {
+				dynState = 0
 			}
-			if next.kind == modulePunctuator && next.text == "." {
-				continue
+		default:
+			if token.Kind == lexer.Import {
+				dynState = 1
 			}
 		}
-		for cursor := index + 1; cursor+1 < len(tokens); cursor++ {
-			if tokens[cursor].kind == modulePunctuator && tokens[cursor].text == ";" {
-				break
-			}
-			if tokens[cursor].kind == moduleIdentifier && tokens[cursor].text == "from" &&
-				tokens[cursor+1].kind == moduleString {
-				result = append(result, tokens[cursor+1].text)
-				index = cursor + 1
-				break
-			}
-		}
-	}
-	return result, nil
-}
 
-func lexModuleSurface(source string) ([]moduleLexeme, error) {
-	lexed, err := lexer.LexSurface(source)
+		// Update delimiter depth.
+		switch token.Kind {
+		case lexer.LeftBrace:
+			braceDepth++
+			if clauseMode == 1 || clauseMode == 2 {
+				clauseMode = 3
+			} else if clauseMode == 4 {
+				clauseMode = 3
+			}
+			return true
+		case lexer.RightBrace:
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			if clauseMode == 4 {
+				clauseMode = 3
+			}
+			return true
+		case lexer.LeftParen:
+			parenDepth++
+			if clauseMode == 1 {
+				// import(...) is a dynamic import, not a static import clause.
+				clauseMode = 0
+			} else if clauseMode == 4 {
+				clauseMode = 3
+			}
+			return true
+		case lexer.RightParen:
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			if clauseMode == 4 {
+				clauseMode = 3
+			}
+			return true
+		case lexer.Semicolon:
+			if braceDepth == 0 && parenDepth == 0 {
+				clauseMode = 0
+			}
+			return true
+		}
+
+		if braceDepth != 0 || parenDepth != 0 {
+			return true
+		}
+
+		switch clauseMode {
+		case 1:
+			// Token immediately following top-level `import`.
+			if token.Kind == lexer.String || token.Kind == lexer.TemplateTail {
+				result = append(result, token.Text)
+				clauseMode = 0
+				return true
+			}
+			if token.Kind == lexer.Dot {
+				// import.meta
+				clauseMode = 0
+				return true
+			}
+			clauseMode = 3
+		case 2:
+			// Token immediately following top-level `export`.
+			switch token.Kind {
+			case lexer.Const, lexer.Let, lexer.Var, lexer.Function, lexer.Class, lexer.Default:
+				clauseMode = 0
+				return true
+			case lexer.Identifier:
+				if token.Text == "async" {
+					clauseMode = 0
+					return true
+				}
+			}
+			clauseMode = 3
+		case 4:
+			if token.Kind == lexer.String || token.Kind == lexer.TemplateTail {
+				result = append(result, token.Text)
+				clauseMode = 0
+				return true
+			}
+			clauseMode = 3
+		}
+
+		if token.Kind == lexer.Import {
+			clauseMode = 1
+			return true
+		}
+		if token.Kind == lexer.Export {
+			clauseMode = 2
+			return true
+		}
+		if clauseMode == 3 && token.Kind == lexer.Identifier && token.Text == "from" {
+			clauseMode = 4
+		}
+		return true
+	})
 	if err != nil {
 		return nil, err
 	}
-	tokens := make([]moduleLexeme, 0, len(lexed))
-	for _, token := range lexed {
-		switch token.Kind {
-		case lexer.EOF:
-			continue
-		case lexer.Import, lexer.Export:
-			tokens = append(tokens, moduleLexeme{kind: moduleIdentifier, text: token.Lexeme})
-		case lexer.Identifier:
-			tokens = append(tokens, moduleLexeme{kind: moduleIdentifier, text: token.Text})
-		case lexer.String, lexer.TemplateTail:
-			tokens = append(tokens, moduleLexeme{kind: moduleString, text: token.Text})
-		default:
-			tokens = append(tokens, moduleLexeme{kind: modulePunctuator, text: token.Lexeme})
-		}
-	}
-	return tokens, nil
+	return result, nil
 }

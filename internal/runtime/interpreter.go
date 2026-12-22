@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
 )
@@ -395,6 +396,7 @@ func (execution *execution) acquireBytecodeFrame(stack *Stack, function memory.R
 	}
 	frame.instructions = program.instructions
 	frame.propertyIC = program.propertyIC
+	frame.icStoreID = &program.icStoreID
 	frame.programHash = program.key.hash
 	if execution.profile != nil {
 		execution.profile.bind(frame, program, execution.context)
@@ -1105,7 +1107,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			}
 			frame.push(lengthValue)
 		case OpLoadBinding:
-			value, err := execution.resolveBindingOperand(frame, instruction.A)
+			value, err := execution.resolveBindingOperandWithIC(frame, instruction.A, bindingICSlot(frame, instructionIndex))
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -1115,7 +1117,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			}
 			frame.push(value)
 		case OpTypeOfBinding:
-			value, found, err := execution.resolveBindingOperandFound(frame, instruction.A)
+			value, found, err := execution.resolveBindingOperandFoundWithIC(frame, instruction.A, bindingICSlot(frame, instructionIndex))
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -1177,7 +1179,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if err != nil {
 				return memory.Value{}, err
 			}
-			if err := execution.setBindingOperand(frame, instruction.A, value); err != nil {
+			if err := execution.setBindingOperandWithIC(frame, instruction.A, value, bindingICSlot(frame, instructionIndex)); err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
 				} else {
@@ -1188,7 +1190,8 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 				frame.push(value)
 			}
 		case OpUpdateBinding:
-			old, err := execution.resolveBindingOperand(frame, instruction.A)
+			icSlot := bindingICSlot(frame, instructionIndex)
+			old, err := execution.resolveBindingOperandWithIC(frame, instruction.A, icSlot)
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -1209,7 +1212,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 				delta = -1
 			}
 			updated := memory.NumberValue(number + delta)
-			if err := execution.setBindingOperand(frame, instruction.A, updated); err != nil {
+			if err := execution.setBindingOperandWithIC(frame, instruction.A, updated, icSlot); err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
 				} else {
@@ -1277,7 +1280,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 				frame.ip = instruction.A
 			}
 		case OpJumpIfBindingTrue, OpJumpIfBindingFalse:
-			condition, err := execution.resolveBindingOperand(frame, instruction.B)
+			condition, err := execution.resolveBindingOperandWithIC(frame, instruction.B, bindingICSlot(frame, instructionIndex))
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -1750,8 +1753,35 @@ func (execution *execution) initializeBindingOperand(frame *Frame, index uint32,
 	return execution.context.InitializeBinding(environment, name, value)
 }
 
+func bindingICSlot(frame *Frame, ip uint32) *atomic.Uint64 {
+	if frame != nil && uint64(ip) < uint64(len(frame.propertyIC)) {
+		return &frame.propertyIC[ip]
+	}
+	return nil
+}
+
+func (execution *execution) bindingICAllowMultiHop(frame *Frame) bool {
+	if frame == nil || frame.icStoreID == nil || execution.context == nil || execution.context.Realm == nil {
+		return false
+	}
+	storeID := execution.context.Realm.Store().ID()
+	if storeID == 0 {
+		return false
+	}
+	if existing := frame.icStoreID.Load(); existing == storeID {
+		return true
+	} else if existing == 0 {
+		return frame.icStoreID.CompareAndSwap(0, storeID)
+	}
+	return false
+}
+
 func (execution *execution) resolveBindingOperand(frame *Frame, index uint32) (memory.Value, error) {
-	value, found, err := execution.resolveBindingOperandFound(frame, index)
+	return execution.resolveBindingOperandWithIC(frame, index, nil)
+}
+
+func (execution *execution) resolveBindingOperandWithIC(frame *Frame, index uint32, ic *atomic.Uint64) (memory.Value, error) {
+	value, found, err := execution.resolveBindingOperandFoundWithIC(frame, index, ic)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1770,6 +1800,10 @@ func (execution *execution) resolveBindingOperand(frame *Frame, index uint32) (m
 }
 
 func (execution *execution) resolveBindingOperandFound(frame *Frame, index uint32) (memory.Value, bool, error) {
+	return execution.resolveBindingOperandFoundWithIC(frame, index, nil)
+}
+
+func (execution *execution) resolveBindingOperandFoundWithIC(frame *Frame, index uint32, ic *atomic.Uint64) (memory.Value, bool, error) {
 	if binding, found := frame.resolveLocal(index); found {
 		if !binding.initialized {
 			return memory.Value{}, true, execution.localBindingError(memory.ErrBindingUninitialized, frame, index, "")
@@ -1785,7 +1819,20 @@ func (execution *execution) resolveBindingOperandFound(frame *Frame, index uint3
 		value, err := execution.context.ResolveBindingAt(cache.location)
 		return value, true, err
 	}
-	location, value, found, err := execution.context.ResolveBindingLocation(environment, name)
+	var location memory.BindingLocation
+	var value memory.Value
+	var found bool
+	if ic != nil {
+		hint := ic.Load()
+		allowMultiHop := execution.bindingICAllowMultiHop(frame)
+		var newHint uint64
+		location, value, found, newHint, err = execution.context.Realm.Store().ResolveBindingIC(execution.context.Owner, environment, name, hint, allowMultiHop)
+		if newHint != hint {
+			ic.Store(newHint)
+		}
+	} else {
+		location, value, found, err = execution.context.ResolveBindingLocation(environment, name)
+	}
 	if err != nil {
 		return memory.Value{}, false, err
 	}
@@ -1818,6 +1865,10 @@ func (execution *execution) resolveBindingOperandFound(frame *Frame, index uint3
 }
 
 func (execution *execution) setBindingOperand(frame *Frame, index uint32, value memory.Value) error {
+	return execution.setBindingOperandWithIC(frame, index, value, nil)
+}
+
+func (execution *execution) setBindingOperandWithIC(frame *Frame, index uint32, value memory.Value, ic *atomic.Uint64) error {
 	if binding, found := frame.resolveLocal(index); found {
 		if !binding.initialized {
 			return execution.localBindingError(memory.ErrBindingUninitialized, frame, index, "")
@@ -1836,27 +1887,45 @@ func (execution *execution) setBindingOperand(frame *Frame, index uint32, value 
 	if cache.valid && cache.environment == environment {
 		return execution.context.SetBindingAt(cache.location, value)
 	}
-	location, _, found, err := execution.context.ResolveBindingLocation(environment, name)
-	if err != nil {
-		return err
+	if ic != nil {
+		hint := ic.Load()
+		allowMultiHop := execution.bindingICAllowMultiHop(frame)
+		location, found, newHint, setErr := execution.context.Realm.Store().SetBindingIC(execution.context.Owner, environment, name, value, hint, allowMultiHop)
+		if newHint != hint {
+			ic.Store(newHint)
+		}
+		if setErr != nil {
+			return setErr
+		}
+		if found {
+			cache.environment = environment
+			cache.location = location
+			cache.valid = true
+			return nil
+		}
+	} else {
+		location, _, found, resolveErr := execution.context.ResolveBindingLocation(environment, name)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if found {
+			cache.environment = environment
+			cache.location = location
+			cache.valid = true
+			return execution.context.SetBindingAt(location, value)
+		}
 	}
-	if !found {
-		globalName, nameErr := execution.context.NewString("globalThis")
-		if nameErr == nil {
-			global, hasGlobal, resolveErr := execution.context.Realm.Store().ResolveBinding(execution.context.Owner, environment, globalName)
-			if resolveErr == nil && hasGlobal && global.IsRef() {
-				_, _, propFound, descErr := execution.context.ResolvePropertyDescriptor(global.Ref(), name)
-				if descErr == nil && propFound {
-					return execution.setPropertyValue(global, memory.RefValue(name), value)
-				}
+	globalName, nameErr := execution.context.NewString("globalThis")
+	if nameErr == nil {
+		global, hasGlobal, resolveErr := execution.context.Realm.Store().ResolveBinding(execution.context.Owner, environment, globalName)
+		if resolveErr == nil && hasGlobal && global.IsRef() {
+			_, _, propFound, descErr := execution.context.ResolvePropertyDescriptor(global.Ref(), name)
+			if descErr == nil && propFound {
+				return execution.setPropertyValue(global, memory.RefValue(name), value)
 			}
 		}
-		return execution.context.SetBinding(environment, name, value)
 	}
-	cache.environment = environment
-	cache.location = location
-	cache.valid = true
-	return execution.context.SetBindingAt(location, value)
+	return execution.context.SetBinding(environment, name, value)
 }
 
 func (execution *execution) localBindingError(base error, frame *Frame, index uint32, suffix string) error {

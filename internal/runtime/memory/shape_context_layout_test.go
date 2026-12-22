@@ -345,3 +345,97 @@ func BenchmarkProfileObjectArrayMemoryFootprint(b *testing.B) {
 		_ = store.Close()
 	}
 }
+
+func TestShapeAndContextLayoutSharedTailBranchingAndLookupHandoff(t *testing.T) {
+	t.Parallel()
+
+	store := NewStore(nil)
+	defer store.Close()
+	owner := lookupTestOwner(2041)
+	region := lookupTestRegion(t, store, owner)
+
+	// Build a chain well past semanticLookupIndexThreshold, then branch two
+	// siblings off the same parent shape/layout to verify sharedTail copy-on-branch
+	// never clobbers the first branch and lookup handoff stays exact for both
+	// parent and child lookups.
+	parentObj, _ := store.AllocObject(owner, region)
+	branchA, _ := store.AllocObject(owner, region)
+	branchB, _ := store.AllocObject(owner, region)
+	parentCtx, _ := store.AllocContext(owner, region, NullValue())
+	ctxBranchA, _ := store.AllocContext(owner, region, NullValue())
+	ctxBranchB, _ := store.AllocContext(owner, region, NullValue())
+
+	const sharedProps = 24
+	sharedNames := make([]Ref, sharedProps)
+	for i := 0; i < sharedProps; i++ {
+		name, _ := store.AllocString(owner, region, fmt.Sprintf("k%02d", i))
+		sharedNames[i] = name
+		for _, obj := range []Ref{parentObj, branchA, branchB} {
+			if err := store.SetProperty(owner, obj, name, NumberValue(float64(i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, ctx := range []Ref{parentCtx, ctxBranchA, ctxBranchB} {
+			if err := store.DeclareBinding(owner, ctx, name, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.InitializeBinding(owner, ctx, name, NumberValue(float64(i))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	kAlpha, _ := store.AllocString(owner, region, "alpha")
+	kBeta, _ := store.AllocString(owner, region, "beta")
+	if err := store.SetProperty(owner, branchA, kAlpha, NumberValue(101)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetProperty(owner, branchB, kBeta, NumberValue(202)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeclareBinding(owner, ctxBranchA, kAlpha, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InitializeBinding(owner, ctxBranchA, kAlpha, NumberValue(101)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeclareBinding(owner, ctxBranchB, kBeta, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InitializeBinding(owner, ctxBranchB, kBeta, NumberValue(202)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify branchA still sees alpha and NOT beta, branchB sees beta and NOT alpha,
+	// and parentObj/parentCtx still resolve all shared keys cleanly even after lookup handoff.
+	if prop, found, err := store.GetOwnProperty(owner, branchA, kAlpha); err != nil || !found || prop.Number() != 101 {
+		t.Fatalf("branchA.alpha = %#v found=%v err=%v", prop, found, err)
+	}
+	if _, found, err := store.GetOwnProperty(owner, branchA, kBeta); err != nil || found {
+		t.Fatalf("branchA.beta leaked: found=%v err=%v", found, err)
+	}
+	if prop, found, err := store.GetOwnProperty(owner, branchB, kBeta); err != nil || !found || prop.Number() != 202 {
+		t.Fatalf("branchB.beta = %#v found=%v err=%v", prop, found, err)
+	}
+	if _, found, err := store.GetOwnProperty(owner, branchB, kAlpha); err != nil || found {
+		t.Fatalf("branchB.alpha leaked: found=%v err=%v", found, err)
+	}
+	if prop, found, err := store.GetOwnProperty(owner, parentObj, sharedNames[12]); err != nil || !found || prop.Number() != 12 {
+		t.Fatalf("parentObj.k12 = %#v found=%v err=%v", prop, found, err)
+	}
+	if val, found, err := store.ResolveBinding(owner, ctxBranchA, kAlpha); err != nil || !found || val.Number() != 101 {
+		t.Fatalf("ctxBranchA.alpha = %v found=%v err=%v", val, found, err)
+	}
+	if _, found, err := store.ResolveBinding(owner, ctxBranchA, kBeta); err != nil || found {
+		t.Fatalf("ctxBranchA.beta leaked: found=%v err=%v", found, err)
+	}
+	if val, found, err := store.ResolveBinding(owner, ctxBranchB, kBeta); err != nil || !found || val.Number() != 202 {
+		t.Fatalf("ctxBranchB.beta = %v found=%v err=%v", val, found, err)
+	}
+	if val, found, err := store.ResolveBinding(owner, parentCtx, sharedNames[12]); err != nil || !found || val.Number() != 12 {
+		t.Fatalf("parentCtx.k12 = %v found=%v err=%v", val, found, err)
+	}
+	if err := store.CheckInvariants(); err != nil {
+		t.Fatal(err)
+	}
+}

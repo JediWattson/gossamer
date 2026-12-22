@@ -13,6 +13,7 @@ import (
 
 var nextSharedOwner atomic.Uint64
 var nextSymbolID atomic.Uint64
+var nextStoreID atomic.Uint64
 
 var (
 	ErrStoreClosed           = errors.New("memory: store is closed")
@@ -170,6 +171,7 @@ func (kind HeapKind) String() string {
 type Store struct {
 	mutex sync.Mutex
 
+	id     uint64
 	ledger *ownership.Ledger
 	closed bool
 
@@ -199,6 +201,7 @@ func NewStore(ledger *ownership.Ledger) *Store {
 		ledger = ownership.NewLedger()
 	}
 	return &Store{
+		id:                      nextStoreID.Add(1),
 		ledger:                  ledger,
 		regions:                 make(map[RegionID]*Region),
 		owners:                  make(map[ownership.OwnerID]ownerRecord),
@@ -209,6 +212,14 @@ func NewStore(ledger *ownership.Ledger) *Store {
 		promotionsBySource:      make(map[Ref]map[promotionKey]struct{}),
 		promotionsByDestination: make(map[Ref]map[promotionKey]struct{}),
 	}
+}
+
+// ID returns a process-unique non-zero identifier for this Store.
+func (store *Store) ID() uint64 {
+	if store == nil {
+		return 0
+	}
+	return store.id
 }
 
 func (store *Store) Ledger() *ownership.Ledger {
@@ -1890,15 +1901,23 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 			}
 			references = store.appendSlotReferences(references[:0], slot)
 			for reference, value := range references {
-				if value.IsRef() {
-					queue = append(queue, copyCandidate{
-						ref:       value.Ref(),
-						from:      ref,
-						fromKind:  slot.Kind,
-						reference: reference,
-						root:      -1,
-					})
+				if !value.IsRef() {
+					continue
 				}
+				child := value.Ref()
+				if _, exists := seen[child]; exists {
+					continue
+				}
+				if _, exists := external[child]; exists {
+					continue
+				}
+				queue = append(queue, copyCandidate{
+					ref:       child,
+					from:      ref,
+					fromKind:  slot.Kind,
+					reference: reference,
+					root:      -1,
+				})
 			}
 		}
 		return nil

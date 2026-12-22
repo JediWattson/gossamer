@@ -38,6 +38,7 @@ type contextSemanticTransitionKey struct {
 type contextLayout struct {
 	parent              uint32
 	slotCount           uint32
+	sharedTail          bool
 	bindings            []contextBindingDescriptor
 	transitions         map[contextTransitionKey]uint32
 	semanticTransitions map[contextSemanticTransitionKey]uint32
@@ -143,14 +144,17 @@ func (store *Store) transitionContextLayoutLocked(parentID uint32, name Ref, tex
 		if len(cand.bindings) == last+1 {
 			oldName := cand.bindings[last].name
 			delete(parent.transitions, contextTransitionKey{name: oldName, mutable: mutable, indirect: indirect})
-			copy(cand.bindings, parent.bindings)
-			cand.bindings[last] = contextBindingDescriptor{
+			fresh := make([]contextBindingDescriptor, last+1)
+			copy(fresh, parent.bindings)
+			fresh[last] = contextBindingDescriptor{
 				name:     name,
 				text:     text,
 				offset:   parent.slotCount,
 				mutable:  mutable,
 				indirect: indirect,
 			}
+			cand.bindings = fresh
+			cand.sharedTail = false
 			cand.lookup = nil
 			clear(cand.transitions)
 			if parent.transitions == nil {
@@ -167,14 +171,36 @@ func (store *Store) transitionContextLayoutLocked(parentID uint32, name Ref, tex
 		mutable:  mutable,
 		indirect: indirect,
 	}
-	bindings := make([]contextBindingDescriptor, len(parent.bindings)+1)
-	copy(bindings, parent.bindings)
-	bindings[len(parent.bindings)] = desc
+	last := len(parent.bindings)
+	var bindings []contextBindingDescriptor
+	if !parent.sharedTail && last < cap(parent.bindings) {
+		parent.sharedTail = true
+		bindings = parent.bindings[:last+1]
+		bindings[last] = desc
+	} else {
+		nextCap := cap(parent.bindings) * 2
+		if nextCap < 8 {
+			nextCap = 8
+		}
+		if nextCap < last+1 {
+			nextCap = last + 1
+		}
+		bindings = make([]contextBindingDescriptor, last+1, nextCap)
+		copy(bindings, parent.bindings)
+		bindings[last] = desc
+	}
+	var inheritedLookup map[string]uint32
+	if parent.lookup != nil && len(parent.transitions) == 0 {
+		inheritedLookup = parent.lookup
+		parent.lookup = nil
+		inheritedLookup[text] = uint32(last)
+	}
 	nextID := uint32(len(store.contextLayouts))
 	store.contextLayouts = append(store.contextLayouts, contextLayout{
 		parent:    parentID,
 		slotCount: parent.slotCount + desc.valueCount(),
 		bindings:  bindings,
+		lookup:    inheritedLookup,
 	})
 	parent = &store.contextLayouts[parentID]
 	if parent.transitions == nil {

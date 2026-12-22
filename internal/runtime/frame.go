@@ -60,6 +60,7 @@ type Frame struct {
 	function          memory.Function
 	instructions      []Instruction
 	propertyIC        []atomic.Uint64
+	icStoreID         *atomic.Uint64
 	programHash       uint64
 	ip                uint32
 	handlers          []exceptionHandler
@@ -209,6 +210,7 @@ func (frame *Frame) reset() {
 	frame.function = memory.Function{}
 	frame.instructions = nil
 	frame.propertyIC = nil
+	frame.icStoreID = nil
 	frame.programHash = 0
 	frame.ip = 0
 	clear(frame.handlers)
