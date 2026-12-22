@@ -113,6 +113,7 @@ func (intrinsics *Intrinsics) installNumericBuiltins(context *TaskContext) error
 	if err := installMethods(intrinsics, context, intrinsics.DateConstructor, []builtinMethod{
 		{"now", 0, nativeDateNow},
 		{"parse", 1, nativeDateParse},
+		{"UTC", 7, nativeDateUTC},
 	}); err != nil {
 		return err
 	}
@@ -402,6 +403,46 @@ func builtinDateParse(execution *execution, _ memory.Ref, _ memory.Function, _ m
 		return memory.Value{}, err
 	}
 	return memory.NumberValue(parseDateString(text)), nil
+}
+
+func builtinDateUTC(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if len(arguments) == 0 {
+		return memory.NumberValue(math.NaN()), nil
+	}
+	vals := [7]float64{0, 0, 1, 0, 0, 0, 0}
+	limit := len(arguments)
+	if limit > 7 {
+		limit = 7
+	}
+	for i := 0; i < limit; i++ {
+		n, err := execution.toNumber(arguments[i])
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return memory.NumberValue(math.NaN()), nil
+		}
+		vals[i] = math.Trunc(n)
+	}
+	year := int(vals[0])
+	if year >= 0 && year <= 99 {
+		year += 1900
+	}
+	t := time.Date(
+		year,
+		time.Month(int(vals[1])+1),
+		int(vals[2]),
+		int(vals[3]),
+		int(vals[4]),
+		int(vals[5]),
+		int(vals[6])*int(time.Millisecond),
+		time.UTC,
+	)
+	ms := float64(t.UnixMilli())
+	if math.Abs(ms) > 8.64e15 {
+		return memory.NumberValue(math.NaN()), nil
+	}
+	return memory.NumberValue(ms), nil
 }
 
 func parseDateString(text string) float64 {

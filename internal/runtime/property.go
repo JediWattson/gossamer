@@ -358,7 +358,27 @@ func (execution *execution) instanceOf(value, constructor memory.Value) (bool, e
 	}
 	protoVal, err := execution.context.ObjectPrototype(value.Ref())
 	if err != nil {
-		return false, nil
+		kind, kindErr := execution.context.HeapKind(value.Ref())
+		if kindErr != nil || execution.context.intrinsics == nil {
+			return false, nil
+		}
+		var implicit memory.Ref
+		switch kind {
+		case memory.HeapDate:
+			implicit = execution.context.intrinsics.DatePrototype
+		case memory.HeapRegExp:
+			implicit = execution.context.intrinsics.RegExpPrototype
+		case memory.HeapWeakMap:
+			implicit = execution.context.intrinsics.WeakMapPrototype
+		case memory.HeapWeakSet:
+			implicit = execution.context.intrinsics.WeakSetPrototype
+		default:
+			return false, nil
+		}
+		if implicit == (memory.Ref{}) {
+			return false, nil
+		}
+		protoVal = memory.RefValue(implicit)
 	}
 	seen := make(map[memory.Ref]struct{})
 	for protoVal.IsRef() {

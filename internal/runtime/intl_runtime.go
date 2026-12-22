@@ -12,13 +12,13 @@ import (
 )
 
 const (
-	intlDisplayNamesTypeProperty      = "[[Intl.DisplayNamesType]]"
-	intlCollatorLocaleProperty        = "[[Intl.CollatorLocale]]"
-	intlCollatorUsageProperty         = "[[Intl.CollatorUsage]]"
-	intlCollatorSensitivityProperty   = "[[Intl.CollatorSensitivity]]"
-	intlCollatorNumericProperty       = "[[Intl.CollatorNumeric]]"
-	intlCollatorIgnorePunctProperty   = "[[Intl.CollatorIgnorePunctuation]]"
-	intlCollatorBoundCompareProperty  = "[[Intl.CollatorBoundCompare]]"
+	intlDisplayNamesTypeProperty     = "[[Intl.DisplayNamesType]]"
+	intlCollatorLocaleProperty       = "[[Intl.CollatorLocale]]"
+	intlCollatorUsageProperty        = "[[Intl.CollatorUsage]]"
+	intlCollatorSensitivityProperty  = "[[Intl.CollatorSensitivity]]"
+	intlCollatorNumericProperty      = "[[Intl.CollatorNumeric]]"
+	intlCollatorIgnorePunctProperty  = "[[Intl.CollatorIgnorePunctuation]]"
+	intlCollatorBoundCompareProperty = "[[Intl.CollatorBoundCompare]]"
 )
 
 func (intrinsics *Intrinsics) installIntlBuiltins(context *TaskContext) error {
@@ -108,6 +108,9 @@ func (intrinsics *Intrinsics) installIntlBuiltins(context *TaskContext) error {
 		return err
 	}
 	if err := defineData(context, intlObject, "Collator", memory.RefValue(collator), true, false, true); err != nil {
+		return err
+	}
+	if err := intrinsics.installIntlFormatBuiltins(context, intlObject); err != nil {
 		return err
 	}
 

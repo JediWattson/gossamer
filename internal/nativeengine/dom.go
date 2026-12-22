@@ -480,6 +480,7 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeGlobalEval, realm.globalEval},
 		{nativeGlobalAtob, realm.globalAtob},
 		{nativeGlobalBtoa, realm.globalBtoa},
+		{nativeGlobalStructuredClone, realm.globalStructuredClone},
 		{nativeDocumentCreateElementNS, realm.documentCreateElementNS},
 		{nativeDocumentCreateDocumentFragment, realm.documentCreateDocumentFragment},
 		{nativeDocumentDefaultView, realm.documentDefaultView},
@@ -1371,6 +1372,10 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err != nil {
 		return err
 	}
+	structuredClone, err := realm.newNativeFunction(context, "structuredClone", 1, nativeGlobalStructuredClone)
+	if err != nil {
+		return err
+	}
 	console, err := realm.newConsole(context)
 	if err != nil {
 		return err
@@ -1425,6 +1430,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"eval", memory.RefValue(eval)},
 		{"atob", memory.RefValue(atob)},
 		{"btoa", memory.RefValue(btoa)},
+		{"structuredClone", memory.RefValue(structuredClone)},
 		{"onmessage", memory.NullValue()},
 		{"document", memory.RefValue(bindings.document)},
 		{"queueMicrotask", memory.RefValue(realm.active.QueueMicrotask)},

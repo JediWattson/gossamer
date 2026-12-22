@@ -1,8 +1,12 @@
 package runtime
 
 import (
+	"fmt"
+
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
 )
+
+const weakRefTargetProperty = "[[WeakRefTarget]]"
 
 func (intrinsics *Intrinsics) installWeakCollectionBuiltins(context *TaskContext) error {
 	if err := installMethods(intrinsics, context, intrinsics.WeakMapPrototype, []builtinMethod{
@@ -45,7 +49,88 @@ func (intrinsics *Intrinsics) installWeakCollectionBuiltins(context *TaskContext
 	}); err != nil {
 		return err
 	}
-	return intrinsics.defineGlobal(context, "FinalizationRegistry", memory.RefValue(constructor))
+	if err := intrinsics.defineGlobal(context, "FinalizationRegistry", memory.RefValue(constructor)); err != nil {
+		return err
+	}
+	weakRefName, err := context.NewString("WeakRef")
+	if err != nil {
+		return err
+	}
+	weakRefCtor, err := context.NewNativeConstructor(memory.RefValue(weakRefName), memory.NullValue(), 1, nativeWeakRefConstructor)
+	if err != nil {
+		return err
+	}
+	weakRefProto, found, err := context.GetOwnProperty(weakRefCtor, prototypeName)
+	if err != nil || !found || !weakRefProto.IsRef() {
+		if err != nil {
+			return err
+		}
+		return ErrOperandType
+	}
+	if err := installMethods(intrinsics, context, weakRefProto.Ref(), []builtinMethod{
+		{"deref", 0, nativeWeakRefDeref},
+	}); err != nil {
+		return err
+	}
+	if intrinsics.SymbolToStringTag != (memory.Ref{}) {
+		tagVal, err := newStringValue(context, "WeakRef")
+		if err != nil {
+			return err
+		}
+		if err := context.DefineProperty(weakRefProto.Ref(), intrinsics.SymbolToStringTag, memory.DataProperty(tagVal, false, false, true)); err != nil {
+			return err
+		}
+	}
+	return intrinsics.defineGlobal(context, "WeakRef", memory.RefValue(weakRefCtor))
+}
+
+func builtinWeakRefConstructor(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if !this.IsRef() {
+		return memory.Value{}, ErrNotConstructor
+	}
+	target, object, err := weakKey(execution.context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !object {
+		return memory.Value{}, fmt.Errorf("%w: WeakRef target must be an object", ErrOperandType)
+	}
+	holder, err := execution.context.NewWeakSet()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if err := execution.context.WeakSetAdd(holder, target); err != nil {
+		return memory.Value{}, err
+	}
+	if err := defineData(execution.context, this.Ref(), weakRefTargetProperty, memory.RefValue(holder), false, false, false); err != nil {
+		return memory.Value{}, err
+	}
+	return this, nil
+}
+
+func builtinWeakRefDeref(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	if !this.IsRef() {
+		return memory.Value{}, fmt.Errorf("%w: WeakRef.prototype.deref receiver", ErrOperandType)
+	}
+	key, err := execution.context.NewString(weakRefTargetProperty)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	holderVal, found, err := execution.context.GetOwnProperty(this.Ref(), key)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !found || !holderVal.IsRef() {
+		return memory.Value{}, fmt.Errorf("%w: WeakRef.prototype.deref receiver is not a WeakRef", ErrOperandType)
+	}
+	weakSet, err := execution.context.DerefWeakSet(holderVal.Ref())
+	if err != nil {
+		return memory.Value{}, fmt.Errorf("%w: WeakRef.prototype.deref receiver is not a WeakRef", ErrOperandType)
+	}
+	if len(weakSet.Keys) == 0 {
+		return memory.UndefinedValue(), nil
+	}
+	return memory.RefValue(weakSet.Keys[0]), nil
 }
 
 func builtinFinalizationRegistryConstructor(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, arguments []memory.Value) (memory.Value, error) {
