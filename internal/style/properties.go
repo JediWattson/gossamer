@@ -72,7 +72,11 @@ const (
 	propertyJustifySelf
 	propertyLineHeight
 	propertyListStyleType
+	propertyLogicalBorderColor
+	propertyLogicalBorderStyle
+	propertyLogicalBorderWidth
 	propertyLogicalInset
+	propertyLogicalMargin
 	propertyLogicalPadding
 	propertyMargin
 	propertyMaxHeight
@@ -167,12 +171,24 @@ var propertyDefinitions = [...]propertyDefinition{
 	{name: "background-position", kind: propertyBackgroundPosition, invalidation: propertyInvalidatesPaint},
 	{name: "background-repeat", kind: propertyBackgroundRepeat, invalidation: propertyInvalidatesPaint},
 	{name: "background-size", kind: propertyBackgroundSize, invalidation: propertyInvalidatesPaint},
+	{name: "border-block-end-color", kind: propertyLogicalBorderColor, logical: propertyBlockEnd, invalidation: propertyInvalidatesPaint},
+	{name: "border-block-end-style", kind: propertyLogicalBorderStyle, logical: propertyBlockEnd, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-block-end-width", kind: propertyLogicalBorderWidth, logical: propertyBlockEnd, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-block-start-color", kind: propertyLogicalBorderColor, logical: propertyBlockStart, invalidation: propertyInvalidatesPaint},
+	{name: "border-block-start-style", kind: propertyLogicalBorderStyle, logical: propertyBlockStart, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-block-start-width", kind: propertyLogicalBorderWidth, logical: propertyBlockStart, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "border-bottom-color", kind: propertyBorderColor, edge: propertyBottom, invalidation: propertyInvalidatesPaint},
 	{name: "border-bottom-left-radius", kind: propertyBorderRadius, corner: propertyBottomLeft, invalidation: propertyInvalidatesPaint},
 	{name: "border-bottom-right-radius", kind: propertyBorderRadius, corner: propertyBottomRight, invalidation: propertyInvalidatesPaint},
 	{name: "border-bottom-style", kind: propertyBorderStyle, edge: propertyBottom, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "border-bottom-width", kind: propertyBorderWidth, edge: propertyBottom, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "border-collapse", kind: propertyBorderCollapse, inherited: true, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-inline-end-color", kind: propertyLogicalBorderColor, logical: propertyInlineEnd, invalidation: propertyInvalidatesPaint},
+	{name: "border-inline-end-style", kind: propertyLogicalBorderStyle, logical: propertyInlineEnd, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-inline-end-width", kind: propertyLogicalBorderWidth, logical: propertyInlineEnd, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-inline-start-color", kind: propertyLogicalBorderColor, logical: propertyInlineStart, invalidation: propertyInvalidatesPaint},
+	{name: "border-inline-start-style", kind: propertyLogicalBorderStyle, logical: propertyInlineStart, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "border-inline-start-width", kind: propertyLogicalBorderWidth, logical: propertyInlineStart, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "border-left-color", kind: propertyBorderColor, edge: propertyLeft, invalidation: propertyInvalidatesPaint},
 	{name: "border-left-style", kind: propertyBorderStyle, edge: propertyLeft, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "border-left-width", kind: propertyBorderWidth, edge: propertyLeft, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
@@ -224,7 +240,11 @@ var propertyDefinitions = [...]propertyDefinition{
 	{name: "left", kind: propertyInset, edge: propertyLeft, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "line-height", kind: propertyLineHeight, inherited: true, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "list-style-type", kind: propertyListStyleType, inherited: true, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "margin-block-end", kind: propertyLogicalMargin, logical: propertyBlockEnd, invalidation: propertyInvalidatesLayout},
+	{name: "margin-block-start", kind: propertyLogicalMargin, logical: propertyBlockStart, invalidation: propertyInvalidatesLayout},
 	{name: "margin-bottom", kind: propertyMargin, edge: propertyBottom, invalidation: propertyInvalidatesLayout},
+	{name: "margin-inline-end", kind: propertyLogicalMargin, logical: propertyInlineEnd, invalidation: propertyInvalidatesLayout},
+	{name: "margin-inline-start", kind: propertyLogicalMargin, logical: propertyInlineStart, invalidation: propertyInvalidatesLayout},
 	{name: "margin-left", kind: propertyMargin, edge: propertyLeft, invalidation: propertyInvalidatesLayout},
 	{name: "margin-right", kind: propertyMargin, edge: propertyRight, invalidation: propertyInvalidatesLayout},
 	{name: "margin-top", kind: propertyMargin, edge: propertyTop, invalidation: propertyInvalidatesLayout},
@@ -318,10 +338,12 @@ var inheritedPropertyDefinitions = func() []propertyDefinition {
 }()
 
 var logicalBoxPropertyDefinitions = func() []propertyDefinition {
-	logical := make([]propertyDefinition, 0, 8)
+	logical := make([]propertyDefinition, 0, 24)
 	for index := range propertyDefinitions {
 		kind := propertyDefinitions[index].kind
-		if kind == propertyLogicalPadding || kind == propertyLogicalInset {
+		switch kind {
+		case propertyLogicalPadding, propertyLogicalInset, propertyLogicalMargin,
+			propertyLogicalBorderColor, propertyLogicalBorderStyle, propertyLogicalBorderWidth:
 			logical = append(logical, propertyDefinitions[index])
 		}
 	}
@@ -339,32 +361,40 @@ var earlyPropertyDefinitions = func() []propertyDefinition {
 }()
 
 var shorthandTargets = map[string][]string{
-	"background":      {"background-color"},
-	"border":          {"border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-top-style", "border-right-style", "border-bottom-style", "border-left-style", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color"},
-	"border-bottom":   {"border-bottom-width", "border-bottom-style", "border-bottom-color"},
-	"border-color":    {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"},
-	"border-left":     {"border-left-width", "border-left-style", "border-left-color"},
-	"border-right":    {"border-right-width", "border-right-style", "border-right-color"},
-	"border-radius":   {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"},
-	"border-style":    {"border-top-style", "border-right-style", "border-bottom-style", "border-left-style"},
-	"border-top":      {"border-top-width", "border-top-style", "border-top-color"},
-	"border-width":    {"border-top-width", "border-right-width", "border-bottom-width", "border-left-width"},
-	"flex":            {"flex-grow", "flex-shrink", "flex-basis"},
-	"font":            {"font-family", "font-size", "font-style", "font-weight", "line-height"},
-	"gap":             {"row-gap", "column-gap"},
-	"grid-column":     {"grid-column-start", "grid-column-end"},
-	"grid-area":       {"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"},
-	"grid-row":        {"grid-row-start", "grid-row-end"},
-	"inset":           {"top", "right", "bottom", "left"},
-	"inset-block":     {"inset-block-start", "inset-block-end"},
-	"inset-inline":    {"inset-inline-start", "inset-inline-end"},
-	"list-style":      {"list-style-type"},
-	"margin":          {"margin-top", "margin-right", "margin-bottom", "margin-left"},
-	"overflow":        {"overflow-x", "overflow-y"},
-	"padding":         {"padding-top", "padding-right", "padding-bottom", "padding-left"},
-	"padding-block":   {"padding-block-start", "padding-block-end"},
-	"padding-inline":  {"padding-inline-start", "padding-inline-end"},
-	"text-decoration": {"text-decoration-line"},
+	"background":          {"background-color"},
+	"border":              {"border-top-width", "border-right-width", "border-bottom-width", "border-left-width", "border-top-style", "border-right-style", "border-bottom-style", "border-left-style", "border-top-color", "border-right-color", "border-bottom-color", "border-left-color"},
+	"border-block":        {"border-block-start-width", "border-block-start-style", "border-block-start-color", "border-block-end-width", "border-block-end-style", "border-block-end-color"},
+	"border-block-end":    {"border-block-end-width", "border-block-end-style", "border-block-end-color"},
+	"border-block-start":  {"border-block-start-width", "border-block-start-style", "border-block-start-color"},
+	"border-bottom":       {"border-bottom-width", "border-bottom-style", "border-bottom-color"},
+	"border-color":        {"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"},
+	"border-inline":       {"border-inline-start-width", "border-inline-start-style", "border-inline-start-color", "border-inline-end-width", "border-inline-end-style", "border-inline-end-color"},
+	"border-inline-end":   {"border-inline-end-width", "border-inline-end-style", "border-inline-end-color"},
+	"border-inline-start": {"border-inline-start-width", "border-inline-start-style", "border-inline-start-color"},
+	"border-left":         {"border-left-width", "border-left-style", "border-left-color"},
+	"border-right":        {"border-right-width", "border-right-style", "border-right-color"},
+	"border-radius":       {"border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"},
+	"border-style":        {"border-top-style", "border-right-style", "border-bottom-style", "border-left-style"},
+	"border-top":          {"border-top-width", "border-top-style", "border-top-color"},
+	"border-width":        {"border-top-width", "border-right-width", "border-bottom-width", "border-left-width"},
+	"flex":                {"flex-grow", "flex-shrink", "flex-basis"},
+	"font":                {"font-family", "font-size", "font-style", "font-weight", "line-height"},
+	"gap":                 {"row-gap", "column-gap"},
+	"grid-column":         {"grid-column-start", "grid-column-end"},
+	"grid-area":           {"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"},
+	"grid-row":            {"grid-row-start", "grid-row-end"},
+	"inset":               {"top", "right", "bottom", "left"},
+	"inset-block":         {"inset-block-start", "inset-block-end"},
+	"inset-inline":        {"inset-inline-start", "inset-inline-end"},
+	"list-style":          {"list-style-type"},
+	"margin":              {"margin-top", "margin-right", "margin-bottom", "margin-left"},
+	"margin-block":        {"margin-block-start", "margin-block-end"},
+	"margin-inline":       {"margin-inline-start", "margin-inline-end"},
+	"overflow":            {"overflow-x", "overflow-y"},
+	"padding":             {"padding-top", "padding-right", "padding-bottom", "padding-left"},
+	"padding-block":       {"padding-block-start", "padding-block-end"},
+	"padding-inline":      {"padding-inline-start", "padding-inline-end"},
+	"text-decoration":     {"text-decoration-line"},
 }
 
 type propertyApplyContext struct {
@@ -439,6 +469,50 @@ func physicalBoxProperty(kind propertyKind, edge propertyEdge) string {
 		case propertyLeft:
 			return "left"
 		}
+	case propertyLogicalMargin:
+		switch edge {
+		case propertyTop:
+			return "margin-top"
+		case propertyRight:
+			return "margin-right"
+		case propertyBottom:
+			return "margin-bottom"
+		case propertyLeft:
+			return "margin-left"
+		}
+	case propertyLogicalBorderColor:
+		switch edge {
+		case propertyTop:
+			return "border-top-color"
+		case propertyRight:
+			return "border-right-color"
+		case propertyBottom:
+			return "border-bottom-color"
+		case propertyLeft:
+			return "border-left-color"
+		}
+	case propertyLogicalBorderStyle:
+		switch edge {
+		case propertyTop:
+			return "border-top-style"
+		case propertyRight:
+			return "border-right-style"
+		case propertyBottom:
+			return "border-bottom-style"
+		case propertyLeft:
+			return "border-left-style"
+		}
+	case propertyLogicalBorderWidth:
+		switch edge {
+		case propertyTop:
+			return "border-top-width"
+		case propertyRight:
+			return "border-right-width"
+		case propertyBottom:
+			return "border-bottom-width"
+		case propertyLeft:
+			return "border-left-width"
+		}
 	}
 	panic("style: logical box property has no physical edge")
 }
@@ -472,7 +546,7 @@ func (definition propertyDefinition) copy(destination *computedStyle, source com
 		destination.backgroundRepeat = source.backgroundRepeat
 	case propertyBackgroundSize:
 		destination.backgroundSize = source.backgroundSize
-	case propertyBorderColor:
+	case propertyBorderColor, propertyLogicalBorderColor:
 		destinationSide := definition.borderSide(destination)
 		sourceSide := definition.borderSide(&source)
 		destinationSide.color = sourceSide.color
@@ -483,9 +557,9 @@ func (definition propertyDefinition) copy(destination *computedStyle, source com
 		*definition.borderRadius(destination) = *definition.borderRadius(&source)
 	case propertyBorderSpacing:
 		destination.borderSpacing = source.borderSpacing
-	case propertyBorderStyle:
+	case propertyBorderStyle, propertyLogicalBorderStyle:
 		definition.borderSide(destination).style = definition.borderSide(&source).style
-	case propertyBorderWidth:
+	case propertyBorderWidth, propertyLogicalBorderWidth:
 		definition.borderSide(destination).width = definition.borderSide(&source).width
 	case propertyBoxSizing:
 		destination.boxSizing = source.boxSizing
@@ -561,7 +635,7 @@ func (definition propertyDefinition) copy(destination *computedStyle, source com
 		destination.lineHeight = source.lineHeight
 	case propertyListStyleType:
 		destination.listStyleType = source.listStyleType
-	case propertyLogicalInset, propertyLogicalPadding:
+	case propertyLogicalInset, propertyLogicalMargin, propertyLogicalPadding:
 		*definition.logicalBoxLength(destination) = *definition.logicalBoxLength(&source)
 	case propertyMargin:
 		*definition.boxLength(destination) = *definition.boxLength(&source)
@@ -664,7 +738,7 @@ func (definition propertyDefinition) valid(source string, viewport Viewport) boo
 	case propertyBackgroundSize:
 		_, ok := parseBackgroundSizeList(source, 1, viewport)
 		return ok
-	case propertyBorderColor:
+	case propertyBorderColor, propertyLogicalBorderColor:
 		_, ok := parseBorderColor(source)
 		return ok
 	case propertyBorderCollapse:
@@ -676,10 +750,10 @@ func (definition propertyDefinition) valid(source string, viewport Viewport) boo
 	case propertyBorderSpacing:
 		_, ok := parseBorderSpacing(source, 1, viewport)
 		return ok
-	case propertyBorderStyle:
+	case propertyBorderStyle, propertyLogicalBorderStyle:
 		_, ok := parseBorderStyle(source)
 		return ok
-	case propertyBorderWidth:
+	case propertyBorderWidth, propertyLogicalBorderWidth:
 		_, ok := parseBorderWidth(source, 1, viewport)
 		return ok
 	case propertyBoxSizing:
@@ -787,7 +861,7 @@ func (definition propertyDefinition) valid(source string, viewport Viewport) boo
 	case propertyListStyleType:
 		_, ok := parseListStyleType(source)
 		return ok
-	case propertyMargin:
+	case propertyMargin, propertyLogicalMargin:
 		_, ok := parseLength(source, 1, 1, viewport)
 		return ok
 	case propertyMaxHeight, propertyMaxWidth:
@@ -925,7 +999,7 @@ func (definition propertyDefinition) apply(style *computedStyle, source string, 
 		if parsed, ok := parseBackgroundSizeList(source, style.fontSize, context.viewport); ok {
 			style.backgroundSize = parsed
 		}
-	case propertyBorderColor:
+	case propertyBorderColor, propertyLogicalBorderColor:
 		if parsed, ok := parseBorderColor(source); ok {
 			applyBorderColor(definition.borderSide(style), parsed)
 		}
@@ -944,11 +1018,11 @@ func (definition propertyDefinition) apply(style *computedStyle, source string, 
 		if parsed, ok := parseBorderSpacing(source, style.fontSize, context.viewport); ok {
 			style.borderSpacing = parsed
 		}
-	case propertyBorderStyle:
+	case propertyBorderStyle, propertyLogicalBorderStyle:
 		if parsed, ok := parseBorderStyle(source); ok {
 			definition.borderSide(style).style = parsed
 		}
-	case propertyBorderWidth:
+	case propertyBorderWidth, propertyLogicalBorderWidth:
 		if parsed, ok := parseBorderWidth(source, style.fontSize, context.viewport); ok {
 			definition.borderSide(style).width = parsed
 		}
@@ -1196,6 +1270,10 @@ func (definition propertyDefinition) apply(style *computedStyle, source string, 
 		if parsed, ok := parseListStyleType(source); ok {
 			style.listStyleType = parsed
 		}
+	case propertyLogicalMargin:
+		if parsed, ok := parseLength(source, style.fontSize, style.fontSize, context.viewport); ok {
+			*definition.logicalBoxLength(style) = parsed
+		}
 	case propertyLogicalPadding:
 		if parsed, ok := parseLength(source, style.fontSize, style.fontSize, context.viewport); ok && parsed.unit != lengthAuto && nonNegativeLength(parsed) {
 			*definition.logicalBoxLength(style) = parsed
@@ -1421,7 +1499,7 @@ func (definition propertyDefinition) serialize(computed ComputedStyle) string {
 		return serializeBackgroundRepeatList(computed.backgroundRepeat)
 	case propertyBackgroundSize:
 		return serializeBackgroundSizeList(computed.backgroundSize)
-	case propertyBorderColor:
+	case propertyBorderColor, propertyLogicalBorderColor:
 		return serializeComputedBorderColor(*definition.borderSide(&computed), computed.color)
 	case propertyBorderCollapse:
 		if computed.borderCollapse == BorderCollapseCollapse {
@@ -1437,9 +1515,9 @@ func (definition propertyDefinition) serialize(computed ComputedStyle) string {
 			return horizontal
 		}
 		return horizontal + " " + vertical
-	case propertyBorderStyle:
+	case propertyBorderStyle, propertyLogicalBorderStyle:
 		return serializeComputedBorderStyle(definition.borderSide(&computed).style)
-	case propertyBorderWidth:
+	case propertyBorderWidth, propertyLogicalBorderWidth:
 		return serializeComputedBorderWidth(*definition.borderSide(&computed))
 	case propertyBoxSizing:
 		if computed.boxSizing == BoxSizingBorderBox {
@@ -1559,7 +1637,7 @@ func (definition propertyDefinition) serialize(computed ComputedStyle) string {
 		return value
 	case propertyListStyleType:
 		return serializeComputedListStyle(computed.listStyleType)
-	case propertyLogicalInset, propertyLogicalPadding:
+	case propertyLogicalInset, propertyLogicalMargin, propertyLogicalPadding:
 		return serializeComputedLength(*definition.logicalBoxLength(&computed))
 	case propertyMargin, propertyPadding:
 		return serializeComputedLength(*definition.boxLength(&computed))
@@ -1692,7 +1770,11 @@ func (definition propertyDefinition) serialize(computed ComputedStyle) string {
 }
 
 func (definition propertyDefinition) borderSide(style *computedStyle) *borderSide {
-	switch definition.edge {
+	edge := definition.edge
+	if edge == propertyNoEdge && definition.logical != propertyNoLogicalEdge {
+		edge = physicalEdgeForLogical(style.writingMode, style.direction, definition.logical)
+	}
+	switch edge {
 	case propertyTop:
 		return &style.borderTop
 	case propertyRight:
@@ -1774,6 +1856,8 @@ func (definition propertyDefinition) logicalBoxLength(style *computedStyle) *len
 		physicalKind = propertyPadding
 	case propertyLogicalInset:
 		physicalKind = propertyInset
+	case propertyLogicalMargin:
+		physicalKind = propertyMargin
 	default:
 		panic("style: property is not a logical box property")
 	}
@@ -1890,10 +1974,12 @@ func validComputedDeclaration(declaration css.Declaration, viewport Viewport) bo
 	case "padding-block", "padding-inline":
 		_, _, ok := parseLogicalPaddingShorthand(declaration.Value, 1, viewport)
 		return ok
-	case "inset-block", "inset-inline":
+	case "inset-block", "inset-inline", "margin-block", "margin-inline":
 		_, _, ok := parseLogicalBoxLengths(declaration.Value, 1, viewport, false)
 		return ok
-	case "border", "border-top", "border-right", "border-bottom", "border-left":
+	case "border", "border-top", "border-right", "border-bottom", "border-left",
+		"border-block", "border-block-start", "border-block-end",
+		"border-inline", "border-inline-start", "border-inline-end":
 		_, ok := parseBorderShorthand(declaration.Value, 1, viewport)
 		return ok
 	case "border-width":
@@ -2174,6 +2260,10 @@ func applyDeclaration(style *computedStyle, property, source string, context pro
 		if start, end, ok := parseLogicalBoxLengths(source, style.fontSize, context.viewport, false); ok {
 			applyLogicalBoxShorthand(style, propertyLogicalInset, property == "inset-inline", start, end)
 		}
+	case "margin-block", "margin-inline":
+		if start, end, ok := parseLogicalBoxLengths(source, style.fontSize, context.viewport, false); ok {
+			applyLogicalBoxShorthand(style, propertyLogicalMargin, property == "margin-inline", start, end)
+		}
 	case "flex":
 		if grow, shrink, basis, ok := parseFlexShorthand(source, style.fontSize, context.viewport); ok {
 			style.flexGrow, style.flexShrink, style.flexBasis = grow, shrink, basis
@@ -2211,6 +2301,26 @@ func applyDeclaration(style *computedStyle, property, source string, context pro
 				style.borderBottom = parsed
 			case "border-left":
 				style.borderLeft = parsed
+			}
+		}
+	case "border-block", "border-block-start", "border-block-end",
+		"border-inline", "border-inline-start", "border-inline-end":
+		if parsed, ok := parseBorderShorthand(source, style.fontSize, context.viewport); ok {
+			switch property {
+			case "border-block":
+				*propertyDefinition{logical: propertyBlockStart}.borderSide(style) = parsed
+				*propertyDefinition{logical: propertyBlockEnd}.borderSide(style) = parsed
+			case "border-block-start":
+				*propertyDefinition{logical: propertyBlockStart}.borderSide(style) = parsed
+			case "border-block-end":
+				*propertyDefinition{logical: propertyBlockEnd}.borderSide(style) = parsed
+			case "border-inline":
+				*propertyDefinition{logical: propertyInlineStart}.borderSide(style) = parsed
+				*propertyDefinition{logical: propertyInlineEnd}.borderSide(style) = parsed
+			case "border-inline-start":
+				*propertyDefinition{logical: propertyInlineStart}.borderSide(style) = parsed
+			case "border-inline-end":
+				*propertyDefinition{logical: propertyInlineEnd}.borderSide(style) = parsed
 			}
 		}
 	case "border-width":

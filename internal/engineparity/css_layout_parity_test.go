@@ -581,3 +581,42 @@ func TestStrandCSSComputedStyleWritingModeAndTableLayoutParity(t *testing.T) {
 		})
 	}
 }
+
+func TestStrandChUnitsLogicalMarginsBordersAndVisualViewport(t *testing.T) {
+	t.Parallel()
+	runStrandDocumentScript(t, "ChUnitsLogicalMarginsBordersAndVisualViewport", `<!doctype html>
+		<html style="--sidebar: 28ch; --page-start: calc(8px + var(--sidebar) + 8px)">
+		<body style="margin:0; font-size:16px">
+			<aside id="sidebar" style="position:fixed; inset:8px auto 8px 8px; width:var(--sidebar); border-block-start:2px solid rgb(10, 20, 30)"></aside>
+			<main id="surface" style="position:fixed; inset-inline:0; top:0; left:var(--page-start); height:100dvh">
+				<div id="centered" style="width:400px; height:40px; margin-inline:auto; border-inline-end:3px solid rgb(40, 50, 60)"></div>
+			</main>
+		</body></html>`,
+		`(() => {
+			if (window.visualViewport !== visualViewport) {
+				throw new Error("visualViewport identity mismatch");
+			}
+			if (visualViewport.width !== window.innerWidth || visualViewport.height !== window.innerHeight || visualViewport.scale !== 1) {
+				throw new Error("visualViewport dimensions mismatch: " + visualViewport.width + "x" + visualViewport.height);
+			}
+			const sidebar = document.getElementById("sidebar").getBoundingClientRect();
+			const surface = document.getElementById("surface").getBoundingClientRect();
+			const centered = document.getElementById("centered").getBoundingClientRect();
+			// 28ch at 16px = 28 * 8 = 224px; page-start = 8 + 224 + 8 = 240px.
+			if (sidebar.width !== 224) {
+				throw new Error("sidebar width = " + sidebar.width + ", want 224");
+			}
+			if (surface.x !== 240 || surface.width !== window.innerWidth - 240 || surface.height !== window.innerHeight) {
+				throw new Error("surface rect = " + JSON.stringify(surface));
+			}
+			const expectedCenteredX = 240 + (surface.width - 403) / 2;
+			if (centered.width !== 403 || Math.abs(centered.x - expectedCenteredX) > 0.01) {
+				throw new Error("margin-inline:auto centered = " + JSON.stringify(centered) + ", want x=" + expectedCenteredX);
+			}
+			if (getComputedStyle(document.getElementById("sidebar")).borderTopWidth !== "2px" ||
+				getComputedStyle(document.getElementById("centered")).borderRightWidth !== "3px") {
+				throw new Error("logical border serialization failed");
+			}
+		})()`,
+	)
+}

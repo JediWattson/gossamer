@@ -224,6 +224,8 @@ const (
 	nativeClassListEntries
 	nativeClassListForEach
 	nativeNodeListItem
+	nativeVisualViewportZero
+	nativeVisualViewportScale
 )
 
 const (
@@ -656,6 +658,8 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeWindowDevicePixelRatio, realm.windowGeometryValue("devicePixelRatio")},
 		{nativeWindowScrollX, realm.windowGeometryValue("scrollX")},
 		{nativeWindowScrollY, realm.windowGeometryValue("scrollY")},
+		{nativeVisualViewportZero, realm.visualViewportConstant(0)},
+		{nativeVisualViewportScale, realm.visualViewportConstant(1)},
 		{nativeDOMRectConstructor, realm.domRectConstructor},
 		{nativeDOMRectToJSON, realm.domRectToJSON},
 		{nativeDOMInterfaceConstructor, realm.domInterfaceConstructor},
@@ -1489,6 +1493,10 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err != nil {
 		return err
 	}
+	visualViewport, err := realm.newVisualViewport(context)
+	if err != nil {
+		return err
+	}
 	bindings.history, err = realm.newHistory(context, historyPrototype)
 	if err != nil {
 		return err
@@ -1537,6 +1545,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{bindingHistory, memory.RefValue(bindings.history)},
 		{bindingLocation, memory.RefValue(bindings.location)},
 		{"navigator", memory.RefValue(navigator)},
+		{"visualViewport", memory.RefValue(visualViewport)},
 		{"matchMedia", memory.RefValue(matchMedia)},
 		{"scroll", memory.RefValue(scrollToFn)},
 		{"scrollTo", memory.RefValue(scrollToFn)},
@@ -1713,6 +1722,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{bindingHistory, bindings.history, false},
 		{bindingLocation, bindings.location, false},
 		{"navigator", navigator, false},
+		{"visualViewport", visualViewport, false},
 		{"matchMedia", matchMedia, true},
 		{"scroll", scrollToFn, true},
 		{"scrollTo", scrollToFn, true},

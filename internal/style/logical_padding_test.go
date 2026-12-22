@@ -137,3 +137,57 @@ func TestLogicalPaddingSupportAndComputedSerialization(t *testing.T) {
 		}
 	}
 }
+
+func TestLogicalMarginBorderAndFontUnits(t *testing.T) {
+	t.Parallel()
+
+	for _, declaration := range []css.Declaration{
+		{Property: "margin-inline", Value: "auto"},
+		{Property: "margin-block", Value: "-4px 2ch"},
+		{Property: "margin-inline-start", Value: "calc(28ch + 1ex)"},
+		{Property: "border-block-start", Value: "1px solid red"},
+		{Property: "border-inline", Value: "2px dashed blue"},
+		{Property: "width", Value: "min(40ch, 100lh)"},
+		{Property: "height", Value: "2rlh"},
+	} {
+		if !SupportsDeclaration(declaration) {
+			t.Errorf("SupportsDeclaration(%#v) = false", declaration)
+		}
+	}
+
+	root := dom.NewDocument()
+	html := dom.NewElement("html")
+	body := dom.NewElement("body")
+	target := dom.NewElement("div", dom.Attribute{
+		Name:  "style",
+		Value: "font-size:20px;direction:rtl;width:10ch;margin-inline:auto 3ch;margin-block:1lh 2rlh;border-block-start:2px solid rgb(1, 2, 3);border-inline-end:4px dashed rgb(4, 5, 6)",
+	})
+	root.AppendChild(html)
+	html.AppendChild(body)
+	body.AppendChild(target)
+
+	snapshot := Compute(root, Input{Environment: Environment{Width: 800, Height: 600, InitialFontSize: 16}})
+	cs, ok := snapshot.Lookup(target)
+	if !ok {
+		t.Fatal("missing target computed style")
+	}
+	checks := map[string]string{
+		"width":                   "100px",  // 10 * (0.5 * 20px)
+		"margin-right":            "auto",   // inline-start in RTL
+		"margin-left":             "30px",   // inline-end in RTL = 3 * 10px
+		"margin-top":              "24px",   // 1lh = 1.2 * 20px
+		"margin-bottom":           "38.4px", // 2rlh = 2 * 1.2 * 16px
+		"border-top-width":        "2px",
+		"border-top-style":        "solid",
+		"border-top-color":        "rgb(1, 2, 3)",
+		"border-left-width":       "4px", // inline-end in RTL
+		"border-left-style":       "dashed",
+		"border-left-color":       "rgb(4, 5, 6)",
+		"border-inline-end-width": "4px",
+	}
+	for prop, want := range checks {
+		if got, found := ComputedPropertyValue(cs, prop); !found || got != want {
+			t.Errorf("ComputedPropertyValue(%q) = %q, %t, want %q", prop, got, found, want)
+		}
+	}
+}

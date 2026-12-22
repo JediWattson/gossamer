@@ -348,6 +348,64 @@ func (realm *Realm) windowGeometryValue(property string) browserruntime.NativeFu
 	}
 }
 
+func (realm *Realm) visualViewportConstant(val float64) browserruntime.NativeFunction {
+	return func(_ *browserruntime.TaskContext, _ memory.Value, _ []memory.Value) (memory.Value, error) {
+		return memory.NumberValue(val), nil
+	}
+}
+
+func (realm *Realm) newVisualViewport(context *browserruntime.TaskContext) (memory.Ref, error) {
+	object, err := context.NewHeapObject()
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	for _, accessor := range []struct {
+		name   string
+		getter uint64
+	}{
+		{"width", nativeWindowInnerWidth},
+		{"height", nativeWindowInnerHeight},
+		{"offsetLeft", nativeVisualViewportZero},
+		{"offsetTop", nativeVisualViewportZero},
+		{"pageLeft", nativeWindowScrollX},
+		{"pageTop", nativeWindowScrollY},
+		{"scale", nativeVisualViewportScale},
+	} {
+		getter, err := realm.newAccessorFunction(context, "get "+accessor.name, accessor.getter, 0)
+		if err != nil {
+			return memory.Ref{}, err
+		}
+		if err := defineAccessor(context, object, accessor.name, memory.RefValue(getter), memory.UndefinedValue()); err != nil {
+			return memory.Ref{}, err
+		}
+	}
+	noop, err := realm.newNativeFunction(context, "addEventListener", 2, nativeMediaQueryNoop)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	dispatch, err := realm.newNativeFunction(context, "dispatchEvent", 1, nativeMediaQueryDispatch)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	for _, prop := range []struct {
+		name  string
+		value memory.Value
+		write bool
+	}{
+		{"onresize", memory.NullValue(), true},
+		{"onscroll", memory.NullValue(), true},
+		{"onscrollend", memory.NullValue(), true},
+		{"addEventListener", memory.RefValue(noop), false},
+		{"removeEventListener", memory.RefValue(noop), false},
+		{"dispatchEvent", memory.RefValue(dispatch), false},
+	} {
+		if err := defineData(context, object, prop.name, prop.value, prop.write, true, true); err != nil {
+			return memory.Ref{}, err
+		}
+	}
+	return object, nil
+}
+
 func (realm *Realm) geometryOperands(context *browserruntime.TaskContext, this memory.Value) (browser.NodeHandle, browser.DOMGeometryHost, error) {
 	handle, err := realm.unwrapNode(context, this)
 	if err != nil {

@@ -603,7 +603,7 @@ func activeStylesheetLink(node *dom.Node) bool {
 		return false
 	}
 	rel, _ := nodeAttribute(node, "rel")
-	return !containsHTMLToken(rel, "alternate")
+	return containsHTMLToken(rel, "stylesheet") && !containsHTMLToken(rel, "alternate")
 }
 
 func nodeAttribute(node *dom.Node, name string) (string, bool) {

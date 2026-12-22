@@ -5,69 +5,201 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/JediWattson/gossamer/internal/js/lexer"
 	"github.com/JediWattson/gossamer/internal/resource"
 )
 
+const maxConcurrentModuleFetches = 24
+
+type moduleGraphEdge struct {
+	specifier string
+	resolved  string
+	err       error
+}
+
+type fetchedModuleNode struct {
+	source ScriptSource
+	edges  []moduleGraphEdge
+	err    error
+}
+
 func loadModuleGraph(ctx context.Context, pipeline *resource.Pipeline, root ScriptSource) (ModuleGraph, error) {
 	if strings.TrimSpace(root.URL) == "" {
 		return ModuleGraph{}, fmt.Errorf("browser: module root has no URL")
 	}
-	graph := ModuleGraph{RootURL: root.URL}
-	visited := make(map[string]bool)
-	var visit func(ScriptSource) error
-	visit = func(source ScriptSource) error {
-		if err := ctx.Err(); err != nil {
-			return err
+	if err := ctx.Err(); err != nil {
+		return ModuleGraph{}, err
+	}
+
+	var (
+		mu      sync.Mutex
+		wg      sync.WaitGroup
+		claimed = map[string]bool{root.URL: true}
+		nodes   = make(map[string]*fetchedModuleNode)
+		sem     = make(chan struct{}, maxConcurrentModuleFetches)
+	)
+
+	var scanAndEnqueue func(key string, source ScriptSource)
+	var enqueueFetch func(resolved *url.URL)
+
+	enqueueFetch = func(resolved *url.URL) {
+		targetKey := resolved.String()
+		mu.Lock()
+		if claimed[targetKey] {
+			mu.Unlock()
+			return
 		}
-		if visited[source.URL] {
-			return nil
+		claimed[targetKey] = true
+		mu.Unlock()
+
+		if pipeline == nil {
+			mu.Lock()
+			nodes[targetKey] = &fetchedModuleNode{err: ErrResourceLoaderUnavailable}
+			mu.Unlock()
+			return
 		}
-		visited[source.URL] = true
-		graph.Sources = append(graph.Sources, source)
-		specifiers, err := moduleSpecifiers(source.Source)
-		if err != nil {
-			return fmt.Errorf("browser: scan module %q: %w", source.URL, err)
-		}
-		for _, specifier := range specifiers {
-			resolved, err := resolveModuleSpecifier(source.URL, specifier)
-			if err != nil {
-				return err
+
+		wg.Add(1)
+		go func(refURL *url.URL, key string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				mu.Lock()
+				nodes[key] = &fetchedModuleNode{err: ctx.Err()}
+				mu.Unlock()
+				return
 			}
-			graph.Resolutions = append(graph.Resolutions, ModuleResolution{
-				Referrer: source.URL, Specifier: specifier, URL: resolved.String(),
-			})
-			if visited[resolved.String()] {
-				continue
+			if err := ctx.Err(); err != nil {
+				mu.Lock()
+				nodes[key] = &fetchedModuleNode{err: err}
+				mu.Unlock()
+				return
 			}
-			if pipeline == nil {
-				return ErrResourceLoaderUnavailable
-			}
-			asset, fetchErr := pipeline.Fetch(ctx, resource.Reference{Kind: resource.Script, URL: resolved})
+			asset, fetchErr := pipeline.Fetch(ctx, resource.Reference{Kind: resource.Script, URL: refURL})
 			if fetchErr != nil {
-				return fetchErr
+				mu.Lock()
+				nodes[key] = &fetchedModuleNode{err: fetchErr}
+				mu.Unlock()
+				return
 			}
 			if !usableAsset(asset) {
-				return fmt.Errorf("browser: unusable module response status %d", asset.StatusCode)
+				mu.Lock()
+				nodes[key] = &fetchedModuleNode{err: fmt.Errorf("browser: unusable module response status %d", asset.StatusCode)}
+				mu.Unlock()
+				return
 			}
 			if !isJavaScriptAsset(asset) {
-				return fmt.Errorf("browser: module response has unsupported MIME type")
+				mu.Lock()
+				nodes[key] = &fetchedModuleNode{err: fmt.Errorf("browser: module response has unsupported MIME type")}
+				mu.Unlock()
+				return
 			}
-			dependencyURL := resolved.String()
+			dependencyURL := key
 			if asset.URL != nil {
 				finalURL := cloneURL(asset.URL)
-				finalURL.Fragment = resolved.Fragment
+				finalURL.Fragment = refURL.Fragment
 				dependencyURL = finalURL.String()
-				graph.Resolutions[len(graph.Resolutions)-1].URL = dependencyURL
 			}
-			if err := visit(ScriptSource{URL: dependencyURL, Source: string(asset.Bytes())}); err != nil {
+			scanAndEnqueue(key, ScriptSource{URL: dependencyURL, Source: string(asset.Bytes())})
+		}(cloneURL(resolved), targetKey)
+	}
+
+	scanAndEnqueue = func(key string, source ScriptSource) {
+		specifiers, scanErr := moduleSpecifiers(source.Source)
+		if scanErr != nil {
+			mu.Lock()
+			node := &fetchedModuleNode{
+				source: source,
+				err:    fmt.Errorf("browser: scan module %q: %w", source.URL, scanErr),
+			}
+			nodes[key] = node
+			if source.URL != key {
+				nodes[source.URL] = node
+			}
+			mu.Unlock()
+			return
+		}
+		edges := make([]moduleGraphEdge, 0, len(specifiers))
+		toFetch := make([]*url.URL, 0, len(specifiers))
+		for _, specifier := range specifiers {
+			resolved, resolveErr := resolveModuleSpecifier(source.URL, specifier)
+			if resolveErr != nil {
+				edges = append(edges, moduleGraphEdge{specifier: specifier, err: resolveErr})
+				break
+			}
+			edges = append(edges, moduleGraphEdge{specifier: specifier, resolved: resolved.String()})
+			toFetch = append(toFetch, resolved)
+		}
+		node := &fetchedModuleNode{source: source, edges: edges}
+		mu.Lock()
+		nodes[key] = node
+		if source.URL != key {
+			claimed[source.URL] = true
+			if _, exists := nodes[source.URL]; !exists {
+				nodes[source.URL] = node
+			}
+		}
+		mu.Unlock()
+
+		for _, resolved := range toFetch {
+			enqueueFetch(resolved)
+		}
+	}
+
+	scanAndEnqueue(root.URL, root)
+	wg.Wait()
+
+	if err := ctx.Err(); err != nil {
+		return ModuleGraph{}, err
+	}
+
+	graph := ModuleGraph{RootURL: root.URL}
+	visited := make(map[string]bool, len(nodes))
+	var assemble func(lookupKey string) error
+	assemble = func(lookupKey string) error {
+		node, ok := nodes[lookupKey]
+		if !ok {
+			return ErrResourceLoaderUnavailable
+		}
+		if node.err != nil {
+			return node.err
+		}
+		if visited[node.source.URL] {
+			return nil
+		}
+		visited[node.source.URL] = true
+		graph.Sources = append(graph.Sources, node.source)
+		for _, edge := range node.edges {
+			if edge.err != nil {
+				return edge.err
+			}
+			if visited[edge.resolved] {
+				graph.Resolutions = append(graph.Resolutions, ModuleResolution{
+					Referrer: node.source.URL, Specifier: edge.specifier, URL: edge.resolved,
+				})
+				continue
+			}
+			dep, depOK := nodes[edge.resolved]
+			if !depOK {
+				return ErrResourceLoaderUnavailable
+			}
+			if dep.err != nil {
+				return dep.err
+			}
+			graph.Resolutions = append(graph.Resolutions, ModuleResolution{
+				Referrer: node.source.URL, Specifier: edge.specifier, URL: dep.source.URL,
+			})
+			if err := assemble(edge.resolved); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := visit(root); err != nil {
+	if err := assemble(root.URL); err != nil {
 		return ModuleGraph{}, err
 	}
 	return graph, nil

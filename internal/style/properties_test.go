@@ -6,8 +6,8 @@ import (
 )
 
 func TestPropertyDefinitionsAreCanonicalAndComplete(t *testing.T) {
-	if len(propertyDefinitions) != 108 {
-		t.Fatalf("property definition count = %d, want 108", len(propertyDefinitions))
+	if len(propertyDefinitions) != 124 {
+		t.Fatalf("property definition count = %d, want 124", len(propertyDefinitions))
 	}
 	if !slices.IsSorted(computedPropertyNames) {
 		t.Fatalf("computed property names are not sorted: %q", computedPropertyNames)
@@ -88,7 +88,7 @@ func registryTestValue(definition propertyDefinition) string {
 		return "self-end"
 	case propertyAspectRatio:
 		return "16 / 9"
-	case propertyBackgroundColor, propertyBorderColor, propertyColor:
+	case propertyBackgroundColor, propertyBorderColor, propertyLogicalBorderColor, propertyColor:
 		return "red"
 	case propertyBackgroundImage:
 		return "linear-gradient(to right, red, blue)"
@@ -98,9 +98,9 @@ func registryTestValue(definition propertyDefinition) string {
 		return "no-repeat"
 	case propertyBackgroundSize:
 		return "cover"
-	case propertyBorderStyle:
+	case propertyBorderStyle, propertyLogicalBorderStyle:
 		return "solid"
-	case propertyBorderWidth:
+	case propertyBorderWidth, propertyLogicalBorderWidth:
 		return "1px"
 	case propertyBorderCollapse:
 		return "collapse"
@@ -148,7 +148,7 @@ func registryTestValue(definition propertyDefinition) string {
 		return `"main"`
 	case propertyGridTemplateColumns, propertyGridTemplateRows:
 		return "40px 1fr auto"
-	case propertyHeight, propertyInset, propertyLogicalInset, propertyLogicalPadding, propertyMargin, propertyMaxHeight, propertyMaxWidth, propertyMinHeight, propertyMinWidth, propertyPadding, propertyWidth:
+	case propertyHeight, propertyInset, propertyLogicalInset, propertyLogicalMargin, propertyLogicalPadding, propertyMargin, propertyMaxHeight, propertyMaxWidth, propertyMinHeight, propertyMinWidth, propertyPadding, propertyWidth:
 		return "2px"
 	case propertyLineHeight:
 		return "1.5"

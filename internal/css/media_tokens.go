@@ -249,13 +249,31 @@ func parseMediaLengthToken(token Token, environment MediaEnvironment) (float64, 
 	}
 	var scale float64
 	switch lowerASCII(token.Value) {
-	case "rem", "em":
+	case "rem", "em", "ic", "ric":
 		scale = initialFontSize
+	case "ch", "ex", "rch", "rex":
+		scale = 0.5 * initialFontSize
+	case "cap", "rcap":
+		scale = 0.7 * initialFontSize
+	case "lh", "rlh":
+		scale = 1.2 * initialFontSize
 	case "px":
 		scale = 1
-	case "vw":
+	case "in":
+		scale = 96
+	case "cm":
+		scale = 96 / 2.54
+	case "mm":
+		scale = 96 / 25.4
+	case "q":
+		scale = 96 / 101.6
+	case "pt":
+		scale = 96.0 / 72
+	case "pc":
+		scale = 16
+	case "vw", "svw", "lvw", "dvw", "vi", "svi", "lvi", "dvi":
 		scale = environment.Width / 100
-	case "vh":
+	case "vh", "svh", "lvh", "dvh", "vb", "svb", "lvb", "dvb":
 		scale = environment.Height / 100
 	default:
 		return 0, false

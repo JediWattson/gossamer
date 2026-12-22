@@ -143,6 +143,14 @@ func parseSimpleLengthToken(token css.Token, emBase float64, viewport Viewport, 
 		switch unit {
 		case "rem":
 			return finiteScaledLength(token.Number, environmentInitialFontSize(viewport), lengthPX)
+		case "rch", "rex":
+			return finiteScaledLength(token.Number, 0.5*environmentInitialFontSize(viewport), lengthPX)
+		case "rcap":
+			return finiteScaledLength(token.Number, 0.7*environmentInitialFontSize(viewport), lengthPX)
+		case "ric":
+			return finiteScaledLength(token.Number, environmentInitialFontSize(viewport), lengthPX)
+		case "rlh":
+			return finiteScaledLength(token.Number, 1.2*environmentInitialFontSize(viewport), lengthPX)
 		case "px":
 			return finiteScaledLength(token.Number, 1, lengthPX)
 		case "in":
@@ -157,8 +165,14 @@ func parseSimpleLengthToken(token css.Token, emBase float64, viewport Viewport, 
 			return finiteScaledLength(token.Number, 96.0/72, lengthPX)
 		case "pc":
 			return finiteScaledLength(token.Number, 16, lengthPX)
-		case "em":
+		case "em", "ic":
 			return finiteScaledLength(token.Number, emBase, lengthPX)
+		case "ch", "ex":
+			return finiteScaledLength(token.Number, 0.5*emBase, lengthPX)
+		case "cap":
+			return finiteScaledLength(token.Number, 0.7*emBase, lengthPX)
+		case "lh":
+			return finiteScaledLength(token.Number, 1.2*emBase, lengthPX)
 		case "vw", "svw", "lvw", "dvw", "vi", "svi", "lvi", "dvi":
 			return length{value: token.Number, unit: lengthVW}, true
 		case "vh", "svh", "lvh", "dvh", "vb", "svb", "lvb", "dvb":

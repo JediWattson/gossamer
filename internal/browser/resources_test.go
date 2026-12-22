@@ -437,6 +437,8 @@ func TestIsRenderedReferenceFiltersInactiveAndUnsupportedConsumers(t *testing.T)
 		{name: "stylesheet", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "stylesheet"}), kind: resource.Stylesheet, attribute: "href", want: true},
 		{name: "screen stylesheet", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "stylesheet"}, dom.Attribute{Name: "media", Value: "screen"}), kind: resource.Stylesheet, attribute: "href", want: true},
 		{name: "alternate stylesheet", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "alternate stylesheet"}), kind: resource.Stylesheet, attribute: "href"},
+		{name: "modulepreload link is not a stylesheet", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "modulepreload"}, dom.Attribute{Name: "as", Value: "script"}), kind: resource.Stylesheet, attribute: "href"},
+		{name: "manifest link is not a stylesheet", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "manifest"}), kind: resource.Stylesheet, attribute: "href"},
 		{name: "disabled stylesheet", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "stylesheet"}, dom.Attribute{Name: "disabled"}), kind: resource.Stylesheet, attribute: "href"},
 		{name: "print stylesheet fetched for render filtering", node: dom.NewElement("link", dom.Attribute{Name: "rel", Value: "stylesheet"}, dom.Attribute{Name: "media", Value: "print"}), kind: resource.Stylesheet, attribute: "href", want: true},
 		{name: "image", node: dom.NewElement("img"), kind: resource.Image, attribute: "src", want: true},
