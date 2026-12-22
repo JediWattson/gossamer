@@ -18,7 +18,7 @@ func (store *Store) AllocContext(owner ownership.OwnerID, regionID RegionID, par
 		return Ref{}, err
 	}
 	_, slot, _ := store.slotLocked(ref)
-	slot.context().Parent = NullValue()
+	slot.context().parent = compactNull
 	if parent.Kind() == ValueNull {
 		return ref, nil
 	}
@@ -42,7 +42,7 @@ func (store *Store) DerefContext(owner ownership.OwnerID, ref Ref) (Context, err
 	if slot.Kind != HeapContext {
 		return Context{}, typeError(ref, slot.Kind, HeapContext)
 	}
-	return cloneContext(*slot.context()), nil
+	return store.cloneContextSnapshotLocked(*slot.context()), nil
 }
 
 func (store *Store) SetContextParent(owner ownership.OwnerID, context Ref, parent Value) error {
@@ -77,11 +77,12 @@ func (store *Store) setContextParentLocked(owner ownership.OwnerID, context Ref,
 			return err
 		}
 	}
-	parent, err = store.replaceValueLocked(owner, region, slot, slot.context().Parent, parent, internal)
+	oldParent := store.unpackValueLocked(slot.context().parent)
+	parent, err = store.replaceValueLocked(owner, region, slot, oldParent, parent, internal)
 	if err != nil {
 		return err
 	}
-	slot.context().Parent = parent
+	slot.context().parent = store.packValueLocked(parent)
 	return nil
 }
 
@@ -145,11 +146,9 @@ func (store *Store) declareIndirectBindingLocked(owner ownership.OwnerID, contex
 		}
 		prepared = append(prepared, linked)
 	}
-	slot.context().Bindings = append(slot.context().Bindings, Binding{
-		Name: prepared[0].Ref(), Initialized: true, Indirect: true,
-		Target: prepared[1].Ref(), TargetName: prepared[2].Ref(),
-	})
-	store.recordBindingLookupLocked(slot.context(), nameText)
+	ctx := slot.context()
+	ctx.layout = store.transitionContextLayoutLocked(ctx.layout, prepared[0].Ref(), nameText, false, true)
+	ctx.values = append(ctx.values, store.packRefLocked(prepared[1].Ref()), store.packRefLocked(prepared[2].Ref()))
 	return nil
 }
 
@@ -174,8 +173,9 @@ func (store *Store) declareBindingLocked(owner ownership.OwnerID, context, name 
 	if err != nil {
 		return err
 	}
-	slot.context().Bindings = append(slot.context().Bindings, Binding{Name: preparedName.Ref(), Mutable: mutable})
-	store.recordBindingLookupLocked(slot.context(), nameText)
+	ctx := slot.context()
+	ctx.layout = store.transitionContextLayoutLocked(ctx.layout, preparedName.Ref(), nameText, mutable, false)
+	ctx.values = append(ctx.values, compactUninitialized)
 	return nil
 }
 
@@ -207,18 +207,19 @@ func (store *Store) initializeBindingLocked(owner ownership.OwnerID, context, na
 	if index < 0 {
 		return fmt.Errorf("%w: %q", ErrBindingNotFound, nameText)
 	}
-	if slot.context().Bindings[index].Indirect {
+	ctx := slot.context()
+	desc := store.contextLayoutAt(ctx.layout).bindings[index]
+	if desc.indirect {
 		return fmt.Errorf("%w: %q is an indirect binding", ErrImmutableBinding, nameText)
 	}
-	if slot.context().Bindings[index].Initialized {
+	if ctx.values[desc.offset] != compactUninitialized {
 		return fmt.Errorf("%w: %q is already initialized", ErrBindingExists, nameText)
 	}
 	value, err = store.replaceValueLocked(owner, region, slot, Value{}, value, internal)
 	if err != nil {
 		return err
 	}
-	slot.context().Bindings[index].Value = value
-	slot.context().Bindings[index].Initialized = true
+	ctx.values[desc.offset] = store.packValueLocked(value)
 	return nil
 }
 
@@ -250,26 +251,23 @@ func (store *Store) SetBindingAt(owner ownership.OwnerID, location BindingLocati
 	if slot.Kind != HeapContext {
 		return typeError(location.Context, slot.Kind, HeapContext)
 	}
-	if uint64(location.Index) >= uint64(len(slot.context().Bindings)) {
+	if uint64(location.Index) >= uint64(len(store.contextLayoutAt(slot.context().layout).bindings)) {
 		return fmt.Errorf("%w: Context binding index %d", ErrBindingNotFound, location.Index)
 	}
 	return store.setBindingLocationLocked(owner, location, region, slot, value)
 }
 
 func (store *Store) setBindingLocationLocked(owner ownership.OwnerID, location BindingLocation, region *Region, slot *Slot, value Value) error {
-	index := int(location.Index)
-	binding := &slot.context().Bindings[index]
-	if binding.Indirect {
-		nameText, _ := store.stringTextLocked(owner, binding.Name, false)
-		return fmt.Errorf("%w: %q", ErrImmutableBinding, nameText)
+	ctx := slot.context()
+	desc := store.contextLayoutAt(ctx.layout).bindings[location.Index]
+	if desc.indirect {
+		return fmt.Errorf("%w: %q", ErrImmutableBinding, desc.text)
 	}
-	if !binding.Initialized {
-		nameText, _ := store.stringTextLocked(owner, binding.Name, false)
-		return fmt.Errorf("%w: %q", ErrBindingUninitialized, nameText)
+	if ctx.values[desc.offset] == compactUninitialized {
+		return fmt.Errorf("%w: %q", ErrBindingUninitialized, desc.text)
 	}
-	if !binding.Mutable {
-		nameText, _ := store.stringTextLocked(owner, binding.Name, false)
-		return fmt.Errorf("%w: %q", ErrImmutableBinding, nameText)
+	if !desc.mutable {
+		return fmt.Errorf("%w: %q", ErrImmutableBinding, desc.text)
 	}
 	if region.State == RegionPublished {
 		return fmt.Errorf("%w: R%d", ErrImmutableRegion, region.ID)
@@ -277,11 +275,12 @@ func (store *Store) setBindingLocationLocked(owner ownership.OwnerID, location B
 	if region.Owner != owner {
 		return store.accessError(region, owner)
 	}
-	value, err := store.replaceValueLocked(owner, region, slot, binding.Value, value, false)
+	oldValue := store.unpackValueLocked(ctx.values[desc.offset])
+	value, err := store.replaceValueLocked(owner, region, slot, oldValue, value, false)
 	if err != nil {
 		return err
 	}
-	binding.Value = value
+	ctx.values[desc.offset] = store.packValueLocked(value)
 	return nil
 }
 
@@ -332,7 +331,7 @@ func (store *Store) ResolveBindingAt(owner ownership.OwnerID, location BindingLo
 	if slot.Kind != HeapContext {
 		return Value{}, typeError(location.Context, slot.Kind, HeapContext)
 	}
-	if uint64(location.Index) >= uint64(len(slot.context().Bindings)) {
+	if uint64(location.Index) >= uint64(len(store.contextLayoutAt(slot.context().layout).bindings)) {
 		return Value{}, fmt.Errorf("%w: Context binding index %d", ErrBindingNotFound, location.Index)
 	}
 	return store.resolveBindingValueLocked(owner, location.Context, slot, int(location.Index), nil)
@@ -344,13 +343,13 @@ type bindingLocation struct {
 }
 
 func (store *Store) resolveBindingValueLocked(owner ownership.OwnerID, context Ref, slot *Slot, index int, seen map[bindingLocation]struct{}) (Value, error) {
-	binding := slot.context().Bindings[index]
-	if !binding.Initialized {
-		name, _ := store.stringTextLocked(owner, binding.Name, false)
-		return Value{}, fmt.Errorf("%w: %q", ErrBindingUninitialized, name)
-	}
-	if !binding.Indirect {
-		return binding.Value, nil
+	ctx := slot.context()
+	desc := store.contextLayoutAt(ctx.layout).bindings[index]
+	if !desc.indirect {
+		if ctx.values[desc.offset] == compactUninitialized {
+			return Value{}, fmt.Errorf("%w: %q", ErrBindingUninitialized, desc.text)
+		}
+		return store.unpackValueLocked(ctx.values[desc.offset]), nil
 	}
 	if seen == nil {
 		seen = make(map[bindingLocation]struct{})
@@ -360,7 +359,9 @@ func (store *Store) resolveBindingValueLocked(owner ownership.OwnerID, context R
 		return Value{}, ErrBindingCycle
 	}
 	seen[location] = struct{}{}
-	targetContext, _, targetSlot, targetIndex, err := store.resolveBindingSlotLocked(owner, binding.Target, binding.TargetName)
+	target := store.unpackRefLocked(ctx.values[desc.offset])
+	targetName := store.unpackRefLocked(ctx.values[desc.offset+1])
+	targetContext, _, targetSlot, targetIndex, err := store.resolveBindingSlotLocked(owner, target, targetName)
 	if err != nil {
 		return Value{}, err
 	}
@@ -388,40 +389,16 @@ func (store *Store) resolveBindingSlotLocked(owner ownership.OwnerID, context Re
 		if index >= 0 {
 			return current, region, slot, index, nil
 		}
-		if slot.context().Parent.Kind() == ValueNull {
+		parent := store.unpackValueLocked(slot.context().parent)
+		if parent.Kind() == ValueNull {
 			return Ref{}, nil, nil, -1, fmt.Errorf("%w: %q", ErrBindingNotFound, name)
 		}
-		current = slot.context().Parent.Ref()
+		current = parent.Ref()
 	}
 }
 
 func (store *Store) findBindingRefLocked(slot *Slot, name Ref, nameText string) (int, error) {
-	if len(slot.context().Bindings) >= semanticLookupIndexThreshold {
-		if err := store.ensureBindingLookupLocked(slot.context()); err != nil {
-			return -1, err
-		}
-		index, found := slot.context().bindingLookup[nameText]
-		if !found {
-			return -1, nil
-		}
-		return store.validateBindingLookupLocked(slot.context(), index, nameText)
-	}
-	for index, binding := range slot.context().Bindings {
-		if binding.Name == name {
-			return index, nil
-		}
-		_, nameSlot, err := store.slotLocked(binding.Name)
-		if err != nil {
-			return -1, err
-		}
-		if nameSlot.Kind != HeapString {
-			return -1, typeError(binding.Name, nameSlot.Kind, HeapString)
-		}
-		if nameSlot.stringObject().Text == nameText {
-			return index, nil
-		}
-	}
-	return -1, nil
+	return store.findContextBindingLocked(slot.context(), name, nameText)
 }
 
 func (store *Store) rejectContextCycleLocked(context, parent Ref) error {
@@ -442,81 +419,16 @@ func (store *Store) rejectContextCycleLocked(context, parent Ref) error {
 		if slot.Kind != HeapContext {
 			return typeError(current, slot.Kind, HeapContext)
 		}
-		if slot.context().Parent.Kind() == ValueNull {
+		nextParent := store.unpackValueLocked(slot.context().parent)
+		if nextParent.Kind() == ValueNull {
 			return nil
 		}
-		current = slot.context().Parent.Ref()
+		current = nextParent.Ref()
 	}
 }
 
 func (store *Store) findBindingLocked(slot *Slot, name string) (int, error) {
-	if len(slot.context().Bindings) >= semanticLookupIndexThreshold {
-		if err := store.ensureBindingLookupLocked(slot.context()); err != nil {
-			return -1, err
-		}
-		index, found := slot.context().bindingLookup[name]
-		if !found {
-			return -1, nil
-		}
-		return store.validateBindingLookupLocked(slot.context(), index, name)
-	}
-	for index, binding := range slot.context().Bindings {
-		_, nameSlot, err := store.slotLocked(binding.Name)
-		if err != nil {
-			return -1, err
-		}
-		if nameSlot.Kind != HeapString {
-			return -1, typeError(binding.Name, nameSlot.Kind, HeapString)
-		}
-		if nameSlot.stringObject().Text == name {
-			return index, nil
-		}
-	}
-	return -1, nil
+	return store.findContextBindingLocked(slot.context(), Ref{}, name)
 }
 
 const semanticLookupIndexThreshold = 8
-
-func (store *Store) ensureBindingLookupLocked(context *Context) error {
-	if context.bindingLookup != nil {
-		return nil
-	}
-	lookup := make(map[string]uint32, len(context.Bindings))
-	for index, binding := range context.Bindings {
-		_, nameSlot, err := store.slotLocked(binding.Name)
-		if err != nil {
-			return err
-		}
-		if nameSlot.Kind != HeapString {
-			return typeError(binding.Name, nameSlot.Kind, HeapString)
-		}
-		lookup[nameSlot.stringObject().Text] = uint32(index)
-	}
-	context.bindingLookup = lookup
-	return nil
-}
-
-func (store *Store) recordBindingLookupLocked(context *Context, name string) {
-	if context.bindingLookup == nil {
-		return
-	}
-	context.bindingLookup[name] = uint32(len(context.Bindings) - 1)
-}
-
-func (store *Store) validateBindingLookupLocked(context *Context, index uint32, name string) (int, error) {
-	if uint64(index) >= uint64(len(context.Bindings)) {
-		return -1, fmt.Errorf("%w: binding lookup %q points outside Context", ErrInvariantViolation, name)
-	}
-	binding := context.Bindings[index]
-	_, nameSlot, err := store.slotLocked(binding.Name)
-	if err != nil {
-		return -1, err
-	}
-	if nameSlot.Kind != HeapString {
-		return -1, typeError(binding.Name, nameSlot.Kind, HeapString)
-	}
-	if nameSlot.stringObject().Text != name {
-		return -1, fmt.Errorf("%w: binding lookup %q points to %q", ErrInvariantViolation, name, nameSlot.stringObject().Text)
-	}
-	return int(index), nil
-}

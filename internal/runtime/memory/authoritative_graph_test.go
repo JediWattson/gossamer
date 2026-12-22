@@ -542,46 +542,69 @@ func TestCheckpointRewriteCoversEveryStrongTypedLocation(t *testing.T) {
 	old := Ref{Region: 1, Slot: 2, Gen: 3}
 	replacement := Ref{Region: 4, Slot: 5, Gen: 6}
 	value := RefValue(old)
-	header := func() ObjectHeader {
-		property := AccessorProperty(value, value, false, false)
-		property.Name = old
-		return ObjectHeader{
-			Prototype:  value,
-			Properties: []Property{property},
+	packedOld := packInlineCompactRef(old)
+	newHeader := func(store *Store) objectHeader {
+		shapeID := store.transitionShapeLocked(0, old, propertyKey{kind: HeapString, text: "prop"}, shapePropAccessor)
+		return objectHeader{
+			prototype: packedOld,
+			shape:     shapeID,
+			values:    []compactValue{packedOld, packedOld},
 		}
 	}
-	slots := map[string]Slot{
-		"cell":   syntheticSlot(HeapCell, Cell{Fields: []Value{value}}),
-		"object": syntheticSlot(HeapObject, Object{ObjectHeader: header()}),
-		"array":  syntheticSlot(HeapArray, Array{ObjectHeader: header(), Elements: []ArrayElement{{Value: value}}}),
-		"context": syntheticSlot(HeapContext, Context{Parent: value, Bindings: []Binding{
-			{Name: old, Value: value, Initialized: true},
-			{Name: old, Indirect: true, Target: old, TargetName: old},
-		}}),
-		"function": syntheticSlot(HeapFunction, Function{
-			ObjectHeader: header(), Name: value, Environment: value,
-			ThisMode: FunctionThisLexical, LexicalThis: value,
-			Constants: []Value{value}, Captures: []Value{value},
-		}),
-		"promise": syntheticSlot(HeapPromise, Promise{
-			ObjectHeader: header(), State: PromiseFulfilled, Result: value,
-			Reactions: []PromiseReaction{{OnFulfilled: value, OnRejected: value, Downstream: value}},
-		}),
-		"symbol":      syntheticSlot(HeapSymbol, Symbol{Description: value}),
-		"typed-array": syntheticSlot(HeapTypedArray, TypedArray{Buffer: old}),
-		"map":         syntheticSlot(HeapMap, Map{ObjectHeader: header(), Entries: []MapEntry{{Key: value, Value: value}}}),
-		"set":         syntheticSlot(HeapSet, Set{ObjectHeader: header(), Values: []Value{value}}),
-		"regexp":      syntheticSlot(HeapRegExp, RegExp{Pattern: old}),
-		"error": syntheticSlot(HeapError, ErrorObject{
-			ObjectHeader: header(), Message: value, Stack: value,
-			Cause: value, HasCause: true, Errors: []Value{value},
-		}),
-		"iterator": syntheticSlot(HeapIterator, Iterator{ObjectHeader: header(), Target: old}),
+	type slotFactory func(store *Store) Slot
+	slots := map[string]slotFactory{
+		"cell":   func(*Store) Slot { return syntheticSlot(HeapCell, cellStorage{fields: []compactValue{packedOld}}) },
+		"object": func(s *Store) Slot { return syntheticSlot(HeapObject, objectStorage{header: newHeader(s)}) },
+		"array": func(s *Store) Slot {
+			return syntheticSlot(HeapArray, arrayStorage{header: newHeader(s), length: 1, dense: []compactValue{packedOld}})
+		},
+		"context": func(s *Store) Slot {
+			layoutID := s.transitionContextLayoutLocked(0, old, "direct", false, false)
+			layoutID = s.transitionContextLayoutLocked(layoutID, old, "indirect", false, true)
+			return syntheticSlot(HeapContext, contextStorage{
+				parent: packedOld,
+				layout: layoutID,
+				values: []compactValue{packedOld, packedOld, packedOld},
+			})
+		},
+		"function": func(s *Store) Slot {
+			return syntheticSlot(HeapFunction, functionStorage{
+				header: newHeader(s), Name: value, Environment: value,
+				ThisMode: FunctionThisLexical, LexicalThis: value,
+				Constants: []Value{value}, Captures: []Value{value},
+			})
+		},
+		"promise": func(s *Store) Slot {
+			return syntheticSlot(HeapPromise, promiseStorage{
+				header: newHeader(s), State: PromiseFulfilled, Result: value,
+				Reactions: []PromiseReaction{{OnFulfilled: value, OnRejected: value, Downstream: value}},
+			})
+		},
+		"symbol":      func(*Store) Slot { return syntheticSlot(HeapSymbol, Symbol{Description: value}) },
+		"typed-array": func(*Store) Slot { return syntheticSlot(HeapTypedArray, TypedArray{Buffer: old}) },
+		"map": func(s *Store) Slot {
+			return syntheticSlot(HeapMap, mapStorage{header: newHeader(s), entries: []compactMapEntry{{key: packedOld, value: packedOld}}})
+		},
+		"set": func(s *Store) Slot {
+			return syntheticSlot(HeapSet, setStorage{header: newHeader(s), values: []compactValue{packedOld}})
+		},
+		"regexp": func(*Store) Slot { return syntheticSlot(HeapRegExp, RegExp{Pattern: old}) },
+		"error": func(s *Store) Slot {
+			return syntheticSlot(HeapError, errorStorage{
+				header: newHeader(s), Message: value, Stack: value,
+				Cause: value, HasCause: true, Errors: []Value{value},
+			})
+		},
+		"iterator": func(s *Store) Slot {
+			return syntheticSlot(HeapIterator, iteratorStorage{header: newHeader(s), Target: old})
+		},
 	}
-	for name, slot := range slots {
+	for name, buildSlot := range slots {
 		t.Run(name, func(t *testing.T) {
-			rewriteSlotReferences(&slot, map[Ref]Ref{old: replacement})
-			references := appendSlotReferences(nil, &slot)
+			var testStore Store
+			slot := buildSlot(&testStore)
+			testStore.rewriteSlotReferences(&slot, map[Ref]Ref{old: replacement})
+			references := testStore.appendSlotReferences(nil, &slot)
 			if len(references) == 0 {
 				t.Fatal("test slot did not expose any strong references")
 			}

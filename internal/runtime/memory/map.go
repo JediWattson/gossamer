@@ -11,6 +11,26 @@ type Map struct {
 	Entries []MapEntry
 }
 
-func cloneMap(value Map) Map {
-	return Map{ObjectHeader: cloneObjectHeader(value.ObjectHeader), Entries: append([]MapEntry(nil), value.Entries...)}
+type compactMapEntry struct {
+	key   compactValue
+	value compactValue
+}
+
+type mapStorage struct {
+	header  objectHeader
+	entries []compactMapEntry
+}
+
+func (store *Store) cloneMapSnapshotLocked(value mapStorage) Map {
+	var entries []MapEntry
+	if len(value.entries) > 0 {
+		entries = make([]MapEntry, len(value.entries))
+		for index, entry := range value.entries {
+			entries[index] = MapEntry{
+				Key:   store.unpackValueLocked(entry.key),
+				Value: store.unpackValueLocked(entry.value),
+			}
+		}
+	}
+	return Map{ObjectHeader: store.snapshotObjectHeaderLocked(value.header), Entries: entries}
 }

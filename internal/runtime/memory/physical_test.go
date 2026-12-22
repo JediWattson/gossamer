@@ -42,7 +42,7 @@ func TestPhysicalStatsAttributeSlotAndPayloadStorage(t *testing.T) {
 	if physical.OccupiedSlotBytes != 2*physical.SlotSizeBytes {
 		t.Fatalf("occupied slot bytes = %d", physical.OccupiedSlotBytes)
 	}
-	minimumPayload := uint64(len("profiled")) + uint64(4)*uint64(unsafe.Sizeof(Value{}))
+	minimumPayload := uint64(len("profiled")) + uint64(4)*uint64(unsafe.Sizeof(compactValue(0)))
 	if physical.PayloadBytes < minimumPayload || physical.AttributedBytes != physical.ReservedSlotBytes+physical.PayloadBytes+physical.FreeListBytes+physical.WeakTargetUseBytes {
 		t.Fatalf("physical payload attribution = %#v, want at least %d payload bytes", physical, minimumPayload)
 	}

@@ -188,121 +188,89 @@ func (store *Store) CheckInvariants() error {
 				liveBytes += uint64(len(slot.stringObject().Text))
 			case HeapObject:
 				liveObjects++
-				if slot.object().Prototype.Kind() != ValueNull && !slot.object().Prototype.IsRef() {
-					return invariantError("Object %s has invalid prototype kind %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot.object().Prototype.Kind())
-				}
-				if slot.object().Prototype.IsRef() {
-					prototype := slot.object().Prototype.Ref()
-					prototypeRegion := store.regions[prototype.Region]
-					if prototypeRegion == nil || prototypeRegion.State == RegionDestroyed || uint64(prototype.Slot) >= uint64(len(prototypeRegion.Slots)) {
-						return invariantError("Object %s has stale prototype %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, prototype)
-					}
-					prototypeSlot := &prototypeRegion.Slots[prototype.Slot]
-					_, objectLike := objectHeaderForSlot(prototypeSlot)
-					if !prototypeSlot.Occupied || prototypeSlot.Generation != prototype.Gen || !objectLike {
-						return invariantError("Object %s has non-Object prototype %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, prototype)
-					}
-				}
-				names := make(map[propertyKey]struct{}, len(slot.object().Properties))
-				for propertyIndex, property := range slot.object().Properties {
-					if property.Kind != PropertyData && property.Kind != PropertyAccessor {
-						return invariantError("Object %s property %d has invalid descriptor kind %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex, property.Kind)
-					}
-					if property.Kind == PropertyData && (property.Getter().Kind() != ValueUndefined || property.Setter().Kind() != ValueUndefined) {
-						return invariantError("Object %s data property %d retains accessors", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex)
-					}
-					if property.Kind == PropertyAccessor && (property.Value().Kind() != ValueUndefined || property.Writable) {
-						return invariantError("Object %s accessor property %d retains data state", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex)
-					}
-					if property.Kind == PropertyAccessor {
-						for _, callable := range []Value{property.Getter(), property.Setter()} {
-							if callable.Kind() == ValueUndefined {
-								continue
-							}
-							callableRegion := store.regions[callable.Ref().Region]
-							if callableRegion == nil || uint64(callable.Ref().Slot) >= uint64(len(callableRegion.Slots)) {
-								return invariantError("Object %s accessor property %d has stale Function %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex, callable.Ref())
-							}
-							callableSlot := &callableRegion.Slots[callable.Ref().Slot]
-							if !callableSlot.Occupied || callableSlot.Generation != callable.Ref().Gen || callableSlot.Kind != HeapFunction {
-								return invariantError("Object %s accessor property %d has non-Function %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex, callable.Ref())
-							}
-						}
-					}
-					targetRegion := store.regions[property.Name.Region]
-					if targetRegion == nil || targetRegion.State == RegionDestroyed || uint64(property.Name.Slot) >= uint64(len(targetRegion.Slots)) {
-						return invariantError("Object %s property %d has stale name %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex, property.Name)
-					}
-					nameSlot := &targetRegion.Slots[property.Name.Slot]
-					if !nameSlot.Occupied || nameSlot.Generation != property.Name.Gen || (nameSlot.Kind != HeapString && nameSlot.Kind != HeapSymbol) {
-						return invariantError("Object %s property %d has non-property-key name %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex, property.Name)
-					}
-					key, err := store.propertyKeyLocked(property.Name)
-					if err != nil {
-						return invariantError("Object %s property %d key: %v", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, propertyIndex, err)
-					}
-					if _, duplicate := names[key]; duplicate {
-						return invariantError("Object %s has duplicate property %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, key)
-					}
-					names[key] = struct{}{}
-				}
-				if err := store.checkPropertyLookupLocked(Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, &slot.object().ObjectHeader); err != nil {
-					return err
-				}
 			case HeapArray:
 				liveArrays++
+				arr := slot.array()
+				if uint64(len(arr.dense)) > uint64(arr.length) {
+					return invariantError("Array %s dense length %d exceeds length %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, len(arr.dense), arr.length)
+				}
+				if len(arr.dense) > 0 && arr.dense[len(arr.dense)-1] == compactHole {
+					return invariantError("Array %s retains trailing dense hole", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation})
+				}
 				var previous uint32
-				for elementIndex, element := range slot.array().Elements {
-					if element.Index >= slot.array().Length {
-						return invariantError("Array %s element %d index %d is outside length %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, elementIndex, element.Index, slot.array().Length)
+				for elementIndex, element := range arr.sparse {
+					if element.index < uint32(len(arr.dense)) {
+						return invariantError("Array %s sparse element %d overlaps dense storage %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, element.index, len(arr.dense))
 					}
-					if elementIndex != 0 && element.Index <= previous {
+					if element.index >= arr.length {
+						return invariantError("Array %s element %d index %d is outside length %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, elementIndex, element.index, arr.length)
+					}
+					if elementIndex != 0 && element.index <= previous {
 						return invariantError("Array %s elements are not strictly ordered at %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, elementIndex)
 					}
-					previous = element.Index
+					previous = element.index
 				}
 			case HeapContext:
 				liveContexts++
-				if slot.context().Parent.Kind() != ValueNull && !slot.context().Parent.IsRef() {
-					return invariantError("Context %s has invalid parent kind %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot.context().Parent.Kind())
+				ctx := slot.context()
+				parent := store.unpackValueLocked(ctx.parent)
+				if parent.Kind() != ValueNull && !parent.IsRef() {
+					return invariantError("Context %s has invalid parent kind %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, parent.Kind())
 				}
 				if err := store.checkContextChainLocked(Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}); err != nil {
 					return err
 				}
-				seenNames := make(map[string]struct{}, len(slot.context().Bindings))
-				for bindingIndex, binding := range slot.context().Bindings {
-					nameRegion := store.regions[binding.Name.Region]
-					if nameRegion == nil || nameRegion.State == RegionDestroyed || uint64(binding.Name.Slot) >= uint64(len(nameRegion.Slots)) {
-						return invariantError("Context %s binding %d has stale name %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, bindingIndex, binding.Name)
+				if ctx.layout != 0 && uint64(ctx.layout) >= uint64(len(store.contextLayouts)) {
+					return invariantError("Context %s references unknown layout %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, ctx.layout)
+				}
+				layout := store.contextLayoutAt(ctx.layout)
+				if len(ctx.values) != int(layout.slotCount) {
+					return invariantError("Context %s has %d binding slots, layout %d expects %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, len(ctx.values), ctx.layout, layout.slotCount)
+				}
+				seenNames := make(map[string]struct{}, len(layout.bindings))
+				expectedOffset := uint32(0)
+				for bindingIndex, desc := range layout.bindings {
+					if desc.offset != expectedOffset {
+						return invariantError("Context %s layout %d binding %d has offset %d, want %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, ctx.layout, bindingIndex, desc.offset, expectedOffset)
 					}
-					nameSlot := &nameRegion.Slots[binding.Name.Slot]
-					if !nameSlot.Occupied || nameSlot.Generation != binding.Name.Gen || nameSlot.Kind != HeapString {
-						return invariantError("Context %s binding %d has non-String name %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, bindingIndex, binding.Name)
+					expectedOffset += desc.valueCount()
+					nameRegion := store.regions[desc.name.Region]
+					if nameRegion == nil || nameRegion.State == RegionDestroyed || uint64(desc.name.Slot) >= uint64(len(nameRegion.Slots)) {
+						return invariantError("Context %s binding %d has stale name %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, bindingIndex, desc.name)
 					}
-					if _, duplicate := seenNames[nameSlot.stringObject().Text]; duplicate {
-						return invariantError("Context %s has duplicate binding %q", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, nameSlot.stringObject().Text)
+					nameSlot := &nameRegion.Slots[desc.name.Slot]
+					if !nameSlot.Occupied || nameSlot.Generation != desc.name.Gen || nameSlot.Kind != HeapString {
+						return invariantError("Context %s binding %d has non-String name %s", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, bindingIndex, desc.name)
 					}
-					seenNames[nameSlot.stringObject().Text] = struct{}{}
-					if binding.Indirect {
-						if !binding.Initialized || binding.Mutable || binding.Value != (Value{}) {
-							return invariantError("Context %s indirect binding %q has invalid local state", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, nameSlot.stringObject().Text)
+					if nameSlot.stringObject().Text != desc.text {
+						return invariantError("Context %s layout %d binding %d text %q != %q", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, ctx.layout, bindingIndex, desc.text, nameSlot.stringObject().Text)
+					}
+					if _, duplicate := seenNames[desc.text]; duplicate {
+						return invariantError("Context %s has duplicate binding %q", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, desc.text)
+					}
+					seenNames[desc.text] = struct{}{}
+					if desc.indirect {
+						if desc.mutable {
+							return invariantError("Context %s indirect binding %q is mutable", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, desc.text)
 						}
-						if err := store.checkOptionalTypedRefLocked(RefValue(binding.Target), HeapContext, "indirect binding target"); err != nil {
+						targetVal := store.unpackValueLocked(ctx.values[desc.offset])
+						targetNameVal := store.unpackValueLocked(ctx.values[desc.offset+1])
+						if !targetVal.IsRef() {
+							return invariantError("Context %s indirect binding %q has non-Ref target %v", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, desc.text, targetVal)
+						}
+						if err := store.checkOptionalTypedRefLocked(targetVal, HeapContext, "indirect binding target"); err != nil {
 							return err
 						}
-						if err := store.checkOptionalTypedRefLocked(RefValue(binding.TargetName), HeapString, "indirect binding target name"); err != nil {
+						if !targetNameVal.IsRef() {
+							return invariantError("Context %s indirect binding %q has non-Ref target name %v", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, desc.text, targetNameVal)
+						}
+						if err := store.checkOptionalTypedRefLocked(targetNameVal, HeapString, "indirect binding target name"); err != nil {
 							return err
 						}
 						continue
 					}
-					if binding.Target != (Ref{}) || binding.TargetName != (Ref{}) {
-						return invariantError("Context %s direct binding %q retains an indirect target", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, nameSlot.stringObject().Text)
-					}
-					if !binding.Initialized && binding.Value != (Value{}) {
-						return invariantError("Context %s binding %q retains an uninitialized value", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, nameSlot.stringObject().Text)
-					}
 				}
-				if err := store.checkBindingLookupLocked(Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot.context()); err != nil {
+				if err := store.checkContextLayoutLookupLocked(Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, ctx.layout); err != nil {
 					return err
 				}
 			case HeapFunction:
@@ -403,9 +371,10 @@ func (store *Store) CheckInvariants() error {
 				}
 			case HeapMap:
 				liveMaps++
-				for entryIndex, entry := range slot.nativeMap().Entries {
+				for entryIndex, entry := range slot.nativeMap().entries {
+					entryKey := store.unpackValueLocked(entry.key)
 					for previous := 0; previous < entryIndex; previous++ {
-						equal, err := store.sameValueZeroLocked(slot.nativeMap().Entries[previous].Key, entry.Key)
+						equal, err := store.sameValueZeroLocked(store.unpackValueLocked(slot.nativeMap().entries[previous].key), entryKey)
 						if err != nil {
 							return invariantError("Map %s key %d: %v", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, entryIndex, err)
 						}
@@ -416,9 +385,10 @@ func (store *Store) CheckInvariants() error {
 				}
 			case HeapSet:
 				liveSets++
-				for valueIndex, value := range slot.nativeSet().Values {
+				for valueIndex, packed := range slot.nativeSet().values {
+					value := store.unpackValueLocked(packed)
 					for previous := 0; previous < valueIndex; previous++ {
-						equal, err := store.sameValueZeroLocked(slot.nativeSet().Values[previous], value)
+						equal, err := store.sameValueZeroLocked(store.unpackValueLocked(slot.nativeSet().values[previous]), value)
 						if err != nil {
 							return invariantError("Set %s value %d: %v", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, valueIndex, err)
 						}
@@ -532,11 +502,9 @@ func (store *Store) CheckInvariants() error {
 			default:
 				return invariantError("R%d occupied slot %d has unknown heap kind %d", id, index, slot.Kind)
 			}
-			if slot.Kind != HeapObject {
-				if _, objectLike := objectHeaderForSlot(slot); objectLike {
-					if err := store.checkObjectHeaderLocked(Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot); err != nil {
-						return err
-					}
+			if _, objectLike := objectHeaderForSlot(slot); objectLike {
+				if err := store.checkObjectHeaderLocked(Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot); err != nil {
+					return err
 				}
 			}
 		}
@@ -648,7 +616,7 @@ func (store *Store) CheckInvariants() error {
 			if !slot.Occupied {
 				continue
 			}
-			references = appendSlotReferences(references[:0], slot)
+			references = store.appendSlotReferences(references[:0], slot)
 			for field, value := range references {
 				if !value.IsRef() {
 					continue
@@ -800,11 +768,12 @@ func (store *Store) checkObjectHeaderLocked(ref Ref, slot *Slot) error {
 	if !ok {
 		return invariantError("%s is not object-like", ref)
 	}
-	if header.Prototype.Kind() != ValueNull && !header.Prototype.IsRef() {
-		return invariantError("%s has invalid prototype kind %d", ref, header.Prototype.Kind())
+	prototypeValue := store.unpackValueLocked(header.prototype)
+	if prototypeValue.Kind() != ValueNull && !prototypeValue.IsRef() {
+		return invariantError("%s has invalid prototype kind %d", ref, prototypeValue.Kind())
 	}
-	if header.Prototype.IsRef() {
-		prototype := header.Prototype.Ref()
+	if prototypeValue.IsRef() {
+		prototype := prototypeValue.Ref()
 		prototypeRegion := store.regions[prototype.Region]
 		if prototypeRegion == nil || prototypeRegion.State == RegionDestroyed || uint64(prototype.Slot) >= uint64(len(prototypeRegion.Slots)) {
 			return invariantError("%s has stale prototype %s", ref, prototype)
@@ -815,21 +784,28 @@ func (store *Store) checkObjectHeaderLocked(ref Ref, slot *Slot) error {
 			return invariantError("%s has non-Object prototype %s", ref, prototype)
 		}
 	}
-	names := make(map[propertyKey]struct{}, len(header.Properties))
-	for propertyIndex, property := range header.Properties {
-		if property.Kind != PropertyData && property.Kind != PropertyAccessor {
-			return invariantError("%s property %d has invalid descriptor kind %d", ref, propertyIndex, property.Kind)
+	if header.shape != 0 && uint64(header.shape) >= uint64(len(store.shapes)) {
+		return invariantError("%s references unknown shape %d", ref, header.shape)
+	}
+	shape := store.shapeAt(header.shape)
+	if len(header.values) != int(shape.slotCount) {
+		return invariantError("%s has %d property value slots, shape %d expects %d", ref, len(header.values), header.shape, shape.slotCount)
+	}
+	names := make(map[propertyKey]struct{}, len(shape.props))
+	expectedOffset := uint32(0)
+	for propertyIndex, prop := range shape.props {
+		if prop.offset != expectedOffset {
+			return invariantError("%s shape %d property %d has offset %d, want %d", ref, header.shape, propertyIndex, prop.offset, expectedOffset)
 		}
-		if property.Kind == PropertyData && (property.Getter().Kind() != ValueUndefined || property.Setter().Kind() != ValueUndefined) {
-			return invariantError("%s data property %d retains accessors", ref, propertyIndex)
-		}
-		if property.Kind == PropertyAccessor && (property.Value().Kind() != ValueUndefined || property.Writable) {
-			return invariantError("%s accessor property %d retains data state", ref, propertyIndex)
-		}
+		expectedOffset += prop.valueCount()
+		property := store.propertyFromShapeLocked(*header, prop)
 		if property.Kind == PropertyAccessor {
 			for _, callable := range []Value{property.Getter(), property.Setter()} {
 				if callable.Kind() == ValueUndefined {
 					continue
+				}
+				if !callable.IsRef() {
+					return invariantError("%s accessor property %d has non-Function %v", ref, propertyIndex, callable)
 				}
 				callableRegion := store.regions[callable.Ref().Region]
 				if callableRegion == nil || uint64(callable.Ref().Slot) >= uint64(len(callableRegion.Slots)) {
@@ -841,39 +817,43 @@ func (store *Store) checkObjectHeaderLocked(ref Ref, slot *Slot) error {
 				}
 			}
 		}
-		targetRegion := store.regions[property.Name.Region]
-		if targetRegion == nil || targetRegion.State == RegionDestroyed || uint64(property.Name.Slot) >= uint64(len(targetRegion.Slots)) {
-			return invariantError("%s property %d has stale name %s", ref, propertyIndex, property.Name)
+		targetRegion := store.regions[prop.name.Region]
+		if targetRegion == nil || targetRegion.State == RegionDestroyed || uint64(prop.name.Slot) >= uint64(len(targetRegion.Slots)) {
+			return invariantError("%s property %d has stale name %s", ref, propertyIndex, prop.name)
 		}
-		nameSlot := &targetRegion.Slots[property.Name.Slot]
-		if !nameSlot.Occupied || nameSlot.Generation != property.Name.Gen || (nameSlot.Kind != HeapString && nameSlot.Kind != HeapSymbol) {
-			return invariantError("%s property %d has non-property-key name %s", ref, propertyIndex, property.Name)
+		nameSlot := &targetRegion.Slots[prop.name.Slot]
+		if !nameSlot.Occupied || nameSlot.Generation != prop.name.Gen || (nameSlot.Kind != HeapString && nameSlot.Kind != HeapSymbol) {
+			return invariantError("%s property %d has non-property-key name %s", ref, propertyIndex, prop.name)
 		}
-		key, err := store.propertyKeyLocked(property.Name)
+		key, err := store.propertyKeyLocked(prop.name)
 		if err != nil {
 			return invariantError("%s property %d key: %v", ref, propertyIndex, err)
+		}
+		if key != prop.key {
+			return invariantError("%s shape %d property %d cached key %s != %s", ref, header.shape, propertyIndex, prop.key, key)
 		}
 		if _, duplicate := names[key]; duplicate {
 			return invariantError("%s has duplicate property %s", ref, key)
 		}
 		names[key] = struct{}{}
 	}
-	return store.checkPropertyLookupLocked(ref, header)
+	return store.checkShapeLookupLocked(ref, header.shape)
 }
 
-func (store *Store) checkPropertyLookupLocked(ref Ref, header *ObjectHeader) error {
-	if header.propertyLookup == nil {
+func (store *Store) checkShapeLookupLocked(ref Ref, shapeID uint32) error {
+	shape := store.shapeAt(shapeID)
+	if shape.lookup == nil {
 		return nil
 	}
-	if len(header.propertyLookup) != len(header.Properties) {
-		return invariantError("%s property lookup has %d entries, want %d", ref, len(header.propertyLookup), len(header.Properties))
+	if len(shape.lookup) != len(shape.props) {
+		return invariantError("%s shape %d property lookup has %d entries, want %d", ref, shapeID, len(shape.lookup), len(shape.props))
 	}
-	for index, property := range header.Properties {
-		key, err := store.propertyKeyLocked(property.Name)
+	for index, prop := range shape.props {
+		key, err := store.propertyKeyLocked(prop.name)
 		if err != nil {
 			return invariantError("%s property lookup key %d: %v", ref, index, err)
 		}
-		indexed, exists := header.propertyLookup[key]
+		indexed, exists := shape.lookup[key]
 		if !exists || indexed != uint32(index) {
 			return invariantError("%s property lookup %s points to %d, want %d", ref, key, indexed, index)
 		}
@@ -881,15 +861,16 @@ func (store *Store) checkPropertyLookupLocked(ref Ref, header *ObjectHeader) err
 	return nil
 }
 
-func (store *Store) checkBindingLookupLocked(ref Ref, context *Context) error {
-	if context.bindingLookup == nil {
+func (store *Store) checkContextLayoutLookupLocked(ref Ref, layoutID uint32) error {
+	layout := store.contextLayoutAt(layoutID)
+	if layout.lookup == nil {
 		return nil
 	}
-	if len(context.bindingLookup) != len(context.Bindings) {
-		return invariantError("Context %s binding lookup has %d entries, want %d", ref, len(context.bindingLookup), len(context.Bindings))
+	if len(layout.lookup) != len(layout.bindings) {
+		return invariantError("Context %s layout %d binding lookup has %d entries, want %d", ref, layoutID, len(layout.lookup), len(layout.bindings))
 	}
-	for index, binding := range context.Bindings {
-		_, nameSlot, err := store.slotLocked(binding.Name)
+	for index, desc := range layout.bindings {
+		_, nameSlot, err := store.slotLocked(desc.name)
 		if err != nil {
 			return invariantError("Context %s binding lookup name %d: %v", ref, index, err)
 		}
@@ -897,7 +878,7 @@ func (store *Store) checkBindingLookupLocked(ref Ref, context *Context) error {
 			return invariantError("Context %s binding lookup name %d is %s", ref, index, nameSlot.Kind)
 		}
 		name := nameSlot.stringObject().Text
-		indexed, exists := context.bindingLookup[name]
+		indexed, exists := layout.lookup[name]
 		if !exists || indexed != uint32(index) {
 			return invariantError("Context %s binding lookup %q points to %d, want %d", ref, name, indexed, index)
 		}
@@ -937,12 +918,13 @@ func (store *Store) checkContextChainLocked(start Ref) error {
 		if slot.Kind != HeapContext {
 			return invariantError("Context %s parent chain reaches %s", start, slot.Kind)
 		}
-		if slot.context().Parent.Kind() == ValueNull {
+		parent := store.unpackValueLocked(slot.context().parent)
+		if parent.Kind() == ValueNull {
 			return nil
 		}
-		if !slot.context().Parent.IsRef() {
-			return invariantError("Context %s parent chain has kind %d", start, slot.context().Parent.Kind())
+		if !parent.IsRef() {
+			return invariantError("Context %s parent chain has kind %d", start, parent.Kind())
 		}
-		current = slot.context().Parent.Ref()
+		current = parent.Ref()
 	}
 }

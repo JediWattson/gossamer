@@ -55,9 +55,26 @@ func HashBytecode(code []byte) uint64 {
 	return hash
 }
 
-func cloneFunction(function Function) Function {
+type functionStorage struct {
+	header        objectHeader
+	Kind          FunctionKind
+	Name          Value
+	Environment   Value
+	Arity         uint32
+	Constructible bool
+	ThisMode      FunctionThisMode
+	LexicalThis   Value
+	Code          []byte
+	CodeHash      uint64
+	Locations     SourceLocationTable
+	Constants     []Value
+	Captures      []Value
+	NativeID      uint64
+}
+
+func (store *Store) cloneFunctionSnapshotLocked(function functionStorage) Function {
 	return Function{
-		ObjectHeader:  cloneObjectHeader(function.ObjectHeader),
+		ObjectHeader:  store.snapshotObjectHeaderLocked(function.header),
 		Kind:          function.Kind,
 		Name:          function.Name,
 		Environment:   function.Environment,
@@ -78,7 +95,7 @@ func cloneFunction(function Function) Function {
 // backing storage. ObjectHeader is deliberately omitted because executable
 // consumers must use the ordinary property APIs for mutable Function object
 // state.
-func loadFunction(function Function) Function {
+func loadFunction(function functionStorage) Function {
 	return Function{
 		Kind:          function.Kind,
 		Name:          function.Name,
@@ -96,13 +113,12 @@ func loadFunction(function Function) Function {
 	}
 }
 
-func storeFunction(function Function, shareCode, shareConstants bool) Function {
+func storeFunction(function Function, shareCode, shareConstants bool) functionStorage {
 	codeHash := function.CodeHash
 	if codeHash == 0 && len(function.Code) > 0 {
 		codeHash = HashBytecode(function.Code)
 	}
-	stored := Function{
-		ObjectHeader:  cloneObjectHeader(function.ObjectHeader),
+	stored := functionStorage{
 		Kind:          function.Kind,
 		Name:          function.Name,
 		Environment:   function.Environment,

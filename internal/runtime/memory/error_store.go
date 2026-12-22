@@ -37,7 +37,7 @@ func (store *Store) DerefError(owner ownership.OwnerID, ref Ref) (ErrorObject, e
 	if slot.Kind != HeapError {
 		return ErrorObject{}, typeError(ref, slot.Kind, HeapError)
 	}
-	return cloneError(*slot.errorObject()), nil
+	return store.cloneErrorSnapshotLocked(*slot.errorObject()), nil
 }
 
 func (store *Store) SetErrorMessage(owner ownership.OwnerID, ref Ref, message Value) error {
@@ -190,9 +190,6 @@ func (store *Store) initializeErrorLocked(owner ownership.OwnerID, ref Ref, valu
 	if value.Kind.Name() == "" {
 		return fmt.Errorf("%w: kind %d", ErrInvalidError, value.Kind)
 	}
-	if value.ObjectHeader.Prototype == (Value{}) {
-		value.ObjectHeader.Prototype = NullValue()
-	}
 	if value.Kind != ErrorAggregate && len(value.Errors) != 0 {
 		return fmt.Errorf("%w: %s cannot retain aggregate members", ErrInvalidError, value.Kind.Name())
 	}
@@ -222,7 +219,15 @@ func (store *Store) initializeErrorLocked(owner ownership.OwnerID, ref Ref, valu
 		next++
 	}
 	value.Errors = append([]Value(nil), linked[next:]...)
-	*slot.errorObject() = cloneError(value)
+	*slot.errorObject() = errorStorage{
+		header:   objectHeader{prototype: compactNull},
+		Kind:     value.Kind,
+		Message:  value.Message,
+		Stack:    value.Stack,
+		Cause:    value.Cause,
+		HasCause: value.HasCause,
+		Errors:   value.Errors,
+	}
 	return nil
 }
 

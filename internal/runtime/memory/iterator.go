@@ -24,9 +24,16 @@ type Iterator struct {
 	Next   uint32
 }
 
-func cloneIterator(iterator Iterator) Iterator {
+type iteratorStorage struct {
+	header objectHeader
+	Target Ref
+	Kind   IteratorKind
+	Next   uint32
+}
+
+func (store *Store) cloneIteratorSnapshotLocked(iterator iteratorStorage) Iterator {
 	return Iterator{
-		ObjectHeader: cloneObjectHeader(iterator.ObjectHeader),
+		ObjectHeader: store.snapshotObjectHeaderLocked(iterator.header),
 		Target:       iterator.Target,
 		Kind:         iterator.Kind,
 		Next:         iterator.Next,

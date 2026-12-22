@@ -46,9 +46,19 @@ type ErrorObject struct {
 	Errors   []Value
 }
 
-func cloneError(value ErrorObject) ErrorObject {
+type errorStorage struct {
+	header   objectHeader
+	Kind     ErrorKind
+	Message  Value
+	Stack    Value
+	Cause    Value
+	HasCause bool
+	Errors   []Value
+}
+
+func (store *Store) cloneErrorSnapshotLocked(value errorStorage) ErrorObject {
 	return ErrorObject{
-		ObjectHeader: cloneObjectHeader(value.ObjectHeader),
+		ObjectHeader: store.snapshotObjectHeaderLocked(value.header),
 		Kind:         value.Kind,
 		Message:      value.Message,
 		Stack:        value.Stack,

@@ -243,7 +243,7 @@ func (store *Store) collectLocked(owner ownership.OwnerID, regionID RegionID, ro
 			}
 			marked[ref] = struct{}{}
 			activateEphemerons(ref)
-			references = appendSlotReferences(references[:0], slot)
+			references = store.appendSlotReferences(references[:0], slot)
 			for _, value := range references {
 				if value.IsRef() {
 					queue = append(queue, value.Ref())
@@ -402,7 +402,7 @@ func (store *Store) incomingFromSourcesLocked(sources []Ref, targets map[Ref]str
 		if err != nil {
 			return nil, err
 		}
-		references = appendSlotReferences(references[:0], slot)
+		references = store.appendSlotReferences(references[:0], slot)
 		for _, value := range references {
 			if !value.IsRef() {
 				continue

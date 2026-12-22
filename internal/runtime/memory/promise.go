@@ -34,9 +34,17 @@ type PromiseSettlement struct {
 	Reactions []PromiseReaction
 }
 
-func clonePromise(promise Promise) Promise {
+type promiseStorage struct {
+	header    objectHeader
+	State     PromiseState
+	Result    Value
+	Reactions []PromiseReaction
+	Handled   bool
+}
+
+func (store *Store) clonePromiseSnapshotLocked(promise promiseStorage) Promise {
 	return Promise{
-		ObjectHeader: cloneObjectHeader(promise.ObjectHeader),
+		ObjectHeader: store.snapshotObjectHeaderLocked(promise.header),
 		State:        promise.State,
 		Result:       promise.Result,
 		Reactions:    append([]PromiseReaction(nil), promise.Reactions...),

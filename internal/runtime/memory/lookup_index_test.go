@@ -57,7 +57,7 @@ func TestAdaptiveBindingLookupPreservesSemanticNamesAndGraphCopy(t *testing.T) {
 
 	store.mutex.Lock()
 	_, slot, _ := store.slotLocked(context)
-	if got := len(slot.context().bindingLookup); got != len(names) {
+	if got := len(store.contextLayoutAt(slot.context().layout).lookup); got != len(names) {
 		store.mutex.Unlock()
 		t.Fatalf("binding lookup entries = %d, want %d", got, len(names))
 	}
@@ -282,7 +282,7 @@ func TestSemanticLookupIndexesStayLazyAndDropOnReferenceRewrite(t *testing.T) {
 	store.mutex.Lock()
 	_, objectSlot, _ := store.slotLocked(object)
 	_, contextSlot, _ := store.slotLocked(context)
-	if objectSlot.object().propertyLookup != nil || contextSlot.context().bindingLookup != nil {
+	if store.shapeAt(objectSlot.object().header.shape).lookup != nil || store.contextLayoutAt(contextSlot.context().layout).lookup != nil {
 		store.mutex.Unlock()
 		t.Fatal("low-degree payload allocated a semantic lookup index")
 	}
@@ -290,23 +290,28 @@ func TestSemanticLookupIndexesStayLazyAndDropOnReferenceRewrite(t *testing.T) {
 
 	old := Ref{Region: 1, Slot: 2, Gen: 3}
 	replacement := Ref{Region: 4, Slot: 5, Gen: 6}
-	objectPayload := Object{ObjectHeader: ObjectHeader{
-		Properties:     []Property{{Name: old}},
-		propertyLookup: map[propertyKey]uint32{{kind: HeapString, text: "old"}: 0},
-	}}
+	var testStore Store
+	oldKey := propertyKey{kind: HeapString, text: "old"}
+	oldShape := testStore.transitionShapeLocked(0, old, oldKey, shapePropWritable|shapePropEnumerable|shapePropConfigurable)
+	testStore.shapes[oldShape].lookup = map[propertyKey]uint32{oldKey: 0}
+	objectPayload := objectStorage{header: objectHeader{shape: oldShape, values: []compactValue{compactUndefined}}}
 	objectRewrite := Slot{Kind: HeapObject, Occupied: true, payload: slotPayload{pointer: clonedPayloadPointer(objectPayload)}}
-	contextPayload := Context{
-		Bindings:      []Binding{{Name: old}},
-		bindingLookup: map[string]uint32{"old": 0},
+	oldLayout := testStore.transitionContextLayoutLocked(0, old, "old", true, false)
+	testStore.contextLayouts[oldLayout].lookup = map[string]uint32{"old": 0}
+	contextPayload := contextStorage{
+		layout: oldLayout,
+		values: []compactValue{compactUninitialized},
 	}
 	contextRewrite := Slot{Kind: HeapContext, Occupied: true, payload: slotPayload{pointer: clonedPayloadPointer(contextPayload)}}
-	rewriteSlotReferences(&objectRewrite, map[Ref]Ref{old: replacement})
-	rewriteSlotReferences(&contextRewrite, map[Ref]Ref{old: replacement})
-	if objectRewrite.object().Properties[0].Name != replacement || objectRewrite.object().propertyLookup != nil {
-		t.Fatalf("object rewrite retained stale lookup: %#v", objectRewrite.object())
+	testStore.rewriteSlotReferences(&objectRewrite, map[Ref]Ref{old: replacement})
+	testStore.rewriteSlotReferences(&contextRewrite, map[Ref]Ref{old: replacement})
+	rewrittenShape := testStore.shapeAt(objectRewrite.object().header.shape)
+	if len(rewrittenShape.props) != 1 || rewrittenShape.props[0].name != replacement || rewrittenShape.lookup != nil {
+		t.Fatalf("object rewrite retained stale lookup: %#v", rewrittenShape)
 	}
-	if contextRewrite.context().Bindings[0].Name != replacement || contextRewrite.context().bindingLookup != nil {
-		t.Fatalf("context rewrite retained stale lookup: %#v", contextRewrite.context())
+	rewrittenLayout := testStore.contextLayoutAt(contextRewrite.context().layout)
+	if len(rewrittenLayout.bindings) != 1 || rewrittenLayout.bindings[0].name != replacement || rewrittenLayout.lookup != nil {
+		t.Fatalf("context rewrite retained stale lookup: %#v", rewrittenLayout)
 	}
 }
 
@@ -344,10 +349,11 @@ func BenchmarkSemanticPropertyLookup(b *testing.B) {
 	})
 	b.Run("linear-baseline-64", func(b *testing.B) {
 		b.ReportAllocs()
+		shape := store.shapeAt(slot.object().header.shape)
 		for iteration := 0; iteration < b.N; iteration++ {
 			index := -1
-			for candidate, property := range slot.object().Properties {
-				candidateKey, err := store.propertyKeyLocked(property.Name)
+			for candidate, prop := range shape.props {
+				candidateKey, err := store.propertyKeyLocked(prop.name)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -388,10 +394,11 @@ func BenchmarkSemanticBindingLookup(b *testing.B) {
 	})
 	b.Run("linear-baseline-64", func(b *testing.B) {
 		b.ReportAllocs()
+		layout := store.contextLayoutAt(slot.context().layout)
 		for iteration := 0; iteration < b.N; iteration++ {
 			index := -1
-			for candidate, binding := range slot.context().Bindings {
-				_, nameSlot, err := store.slotLocked(binding.Name)
+			for candidate, desc := range layout.bindings {
+				_, nameSlot, err := store.slotLocked(desc.name)
 				if err != nil {
 					b.Fatal(err)
 				}

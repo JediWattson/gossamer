@@ -5,6 +5,18 @@ type Set struct {
 	Values []Value
 }
 
-func cloneSet(set Set) Set {
-	return Set{ObjectHeader: cloneObjectHeader(set.ObjectHeader), Values: append([]Value(nil), set.Values...)}
+type setStorage struct {
+	header objectHeader
+	values []compactValue
+}
+
+func (store *Store) cloneSetSnapshotLocked(set setStorage) Set {
+	var values []Value
+	if len(set.values) > 0 {
+		values = make([]Value, len(set.values))
+		for index, packed := range set.values {
+			values[index] = store.unpackValueLocked(packed)
+		}
+	}
+	return Set{ObjectHeader: store.snapshotObjectHeaderLocked(set.header), Values: values}
 }

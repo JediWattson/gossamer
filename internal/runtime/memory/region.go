@@ -23,6 +23,10 @@ type Cell struct {
 	Fields []Value
 }
 
+type cellStorage struct {
+	fields []compactValue
+}
+
 // HeapKind identifies the concrete payload stored in a generation-checked
 // slot. Refs stay untyped so the Store can reject type confusion at deref.
 type HeapKind uint8
@@ -83,25 +87,25 @@ func payloadPointer[T any](slot *Slot) *T {
 	return (*T)(slot.payload.pointer)
 }
 
-func (slot *Slot) cell() *Cell                 { return payloadPointer[Cell](slot) }
+func (slot *Slot) cell() *cellStorage          { return payloadPointer[cellStorage](slot) }
 func (slot *Slot) stringObject() *StringObject { return payloadPointer[StringObject](slot) }
-func (slot *Slot) object() *Object             { return payloadPointer[Object](slot) }
-func (slot *Slot) array() *Array               { return payloadPointer[Array](slot) }
-func (slot *Slot) context() *Context           { return payloadPointer[Context](slot) }
-func (slot *Slot) function() *Function         { return payloadPointer[Function](slot) }
-func (slot *Slot) promise() *Promise           { return payloadPointer[Promise](slot) }
+func (slot *Slot) object() *objectStorage      { return payloadPointer[objectStorage](slot) }
+func (slot *Slot) array() *arrayStorage        { return payloadPointer[arrayStorage](slot) }
+func (slot *Slot) context() *contextStorage    { return payloadPointer[contextStorage](slot) }
+func (slot *Slot) function() *functionStorage  { return payloadPointer[functionStorage](slot) }
+func (slot *Slot) promise() *promiseStorage    { return payloadPointer[promiseStorage](slot) }
 func (slot *Slot) bigInt() *BigInt             { return payloadPointer[BigInt](slot) }
 func (slot *Slot) symbol() *Symbol             { return payloadPointer[Symbol](slot) }
 func (slot *Slot) arrayBuffer() *ArrayBuffer   { return payloadPointer[ArrayBuffer](slot) }
 func (slot *Slot) typedArray() *TypedArray     { return payloadPointer[TypedArray](slot) }
-func (slot *Slot) nativeMap() *Map             { return payloadPointer[Map](slot) }
-func (slot *Slot) nativeSet() *Set             { return payloadPointer[Set](slot) }
+func (slot *Slot) nativeMap() *mapStorage      { return payloadPointer[mapStorage](slot) }
+func (slot *Slot) nativeSet() *setStorage      { return payloadPointer[setStorage](slot) }
 func (slot *Slot) date() *Date                 { return payloadPointer[Date](slot) }
 func (slot *Slot) regExp() *RegExp             { return payloadPointer[RegExp](slot) }
-func (slot *Slot) errorObject() *ErrorObject   { return payloadPointer[ErrorObject](slot) }
+func (slot *Slot) errorObject() *errorStorage  { return payloadPointer[errorStorage](slot) }
 func (slot *Slot) weakMap() *WeakMap           { return payloadPointer[WeakMap](slot) }
 func (slot *Slot) weakSet() *WeakSet           { return payloadPointer[WeakSet](slot) }
-func (slot *Slot) iterator() *Iterator         { return payloadPointer[Iterator](slot) }
+func (slot *Slot) iterator() *iteratorStorage  { return payloadPointer[iteratorStorage](slot) }
 func (slot *Slot) hostObject() *HostObject     { return payloadPointer[HostObject](slot) }
 
 func clonedPayloadPointer[T any](value T) unsafe.Pointer {
@@ -133,15 +137,19 @@ type RegionMetadata struct {
 	SlotCapacity int
 }
 
-func cloneCell(cell Cell) Cell {
-	return Cell{Fields: append([]Value(nil), cell.Fields...)}
+func (store *Store) cloneCellSnapshotLocked(cell cellStorage) Cell {
+	fields := make([]Value, len(cell.fields))
+	for index, packed := range cell.fields {
+		fields[index] = store.unpackValueLocked(packed)
+	}
+	return Cell{Fields: fields}
 }
 
 func cloneString(value StringObject) StringObject {
 	return StringObject{Text: strings.Clone(value.Text)}
 }
 
-func cloneSlot(slot Slot) Slot {
+func (store *Store) cloneSlot(slot Slot) Slot {
 	result := Slot{
 		Generation: slot.Generation,
 		Kind:       slot.Kind,
@@ -152,19 +160,19 @@ func cloneSlot(slot Slot) Slot {
 	}
 	switch slot.Kind {
 	case HeapCell:
-		result.payload.pointer = clonedPayloadPointer(cloneCell(*slot.cell()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneCellSnapshotLocked(*slot.cell()))
 	case HeapString:
 		result.payload.pointer = clonedPayloadPointer(cloneString(*slot.stringObject()))
 	case HeapObject:
-		result.payload.pointer = clonedPayloadPointer(cloneObject(*slot.object()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneObjectSnapshotLocked(*slot.object()))
 	case HeapArray:
-		result.payload.pointer = clonedPayloadPointer(cloneArray(*slot.array()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneArraySnapshotLocked(slot.array()))
 	case HeapContext:
-		result.payload.pointer = clonedPayloadPointer(cloneContext(*slot.context()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneContextSnapshotLocked(*slot.context()))
 	case HeapFunction:
-		result.payload.pointer = clonedPayloadPointer(cloneFunction(*slot.function()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneFunctionSnapshotLocked(*slot.function()))
 	case HeapPromise:
-		result.payload.pointer = clonedPayloadPointer(clonePromise(*slot.promise()))
+		result.payload.pointer = clonedPayloadPointer(store.clonePromiseSnapshotLocked(*slot.promise()))
 	case HeapBigInt:
 		result.payload.pointer = clonedPayloadPointer(cloneBigInt(*slot.bigInt()))
 	case HeapSymbol:
@@ -174,52 +182,64 @@ func cloneSlot(slot Slot) Slot {
 	case HeapTypedArray:
 		result.payload.pointer = clonedPayloadPointer(cloneTypedArray(*slot.typedArray()))
 	case HeapMap:
-		result.payload.pointer = clonedPayloadPointer(cloneMap(*slot.nativeMap()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneMapSnapshotLocked(*slot.nativeMap()))
 	case HeapSet:
-		result.payload.pointer = clonedPayloadPointer(cloneSet(*slot.nativeSet()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneSetSnapshotLocked(*slot.nativeSet()))
 	case HeapDate:
 		result.payload.pointer = clonedPayloadPointer(*slot.date())
 	case HeapRegExp:
 		result.payload.pointer = clonedPayloadPointer(cloneRegExp(*slot.regExp()))
 	case HeapError:
-		result.payload.pointer = clonedPayloadPointer(cloneError(*slot.errorObject()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneErrorSnapshotLocked(*slot.errorObject()))
 	case HeapWeakMap:
 		result.payload.pointer = clonedPayloadPointer(cloneWeakMap(*slot.weakMap()))
 	case HeapWeakSet:
 		result.payload.pointer = clonedPayloadPointer(cloneWeakSet(*slot.weakSet()))
 	case HeapIterator:
-		result.payload.pointer = clonedPayloadPointer(cloneIterator(*slot.iterator()))
+		result.payload.pointer = clonedPayloadPointer(store.cloneIteratorSnapshotLocked(*slot.iterator()))
 	case HeapHostObject:
 		result.payload.pointer = clonedPayloadPointer(*slot.hostObject())
 	}
 	return result
 }
 
-func appendSlotReferences(values []Value, slot *Slot) []Value {
+func (store *Store) appendSlotReferences(values []Value, slot *Slot) []Value {
 	if slot == nil || !slot.Occupied {
 		return values
 	}
 	if slot.Kind == HeapCell {
-		return append(values, slot.cell().Fields...)
+		for _, packed := range slot.cell().fields {
+			values = append(values, store.unpackValueLocked(packed))
+		}
+		return values
 	}
-	values = appendObjectHeaderReferences(values, slot)
+	values = store.appendObjectHeaderReferences(values, slot)
 	if slot.Kind == HeapObject {
 		return values
 	}
 	if slot.Kind == HeapArray {
-		for _, element := range slot.array().Elements {
-			values = append(values, element.Value)
+		arr := slot.array()
+		for _, packed := range arr.dense {
+			if packed == compactHole {
+				continue
+			}
+			values = append(values, store.unpackValueLocked(packed))
+		}
+		for _, element := range arr.sparse {
+			values = append(values, store.unpackValueLocked(element.value))
 		}
 		return values
 	}
 	if slot.Kind == HeapContext {
-		values = append(values, slot.context().Parent)
-		for _, binding := range slot.context().Bindings {
-			values = append(values, RefValue(binding.Name))
-			if binding.Indirect {
-				values = append(values, RefValue(binding.Target), RefValue(binding.TargetName))
-			} else if binding.Initialized {
-				values = append(values, binding.Value)
+		ctx := slot.context()
+		values = append(values, store.unpackValueLocked(ctx.parent))
+		layout := store.contextLayoutAt(ctx.layout)
+		for _, desc := range layout.bindings {
+			values = append(values, RefValue(desc.name))
+			if desc.indirect {
+				values = append(values, store.unpackValueLocked(ctx.values[desc.offset]), store.unpackValueLocked(ctx.values[desc.offset+1]))
+			} else if ctx.values[desc.offset] != compactUninitialized {
+				values = append(values, store.unpackValueLocked(ctx.values[desc.offset]))
 			}
 		}
 		return values
@@ -252,13 +272,16 @@ func appendSlotReferences(values []Value, slot *Slot) []Value {
 		return append(values, RefValue(slot.typedArray().Buffer))
 	}
 	if slot.Kind == HeapMap {
-		for _, entry := range slot.nativeMap().Entries {
-			values = append(values, entry.Key, entry.Value)
+		for _, entry := range slot.nativeMap().entries {
+			values = append(values, store.unpackValueLocked(entry.key), store.unpackValueLocked(entry.value))
 		}
 		return values
 	}
 	if slot.Kind == HeapSet {
-		return append(values, slot.nativeSet().Values...)
+		for _, packed := range slot.nativeSet().values {
+			values = append(values, store.unpackValueLocked(packed))
+		}
+		return values
 	}
 	if slot.Kind == HeapRegExp {
 		if slot.regExp().Pattern == (Ref{}) {
@@ -280,24 +303,23 @@ func appendSlotReferences(values []Value, slot *Slot) []Value {
 	return values
 }
 
-func appendObjectHeaderReferences(values []Value, slot *Slot) []Value {
+func (store *Store) appendObjectHeaderReferences(values []Value, slot *Slot) []Value {
 	header, ok := objectHeaderForSlot(slot)
 	if !ok {
 		return values
 	}
-	values = append(values, header.Prototype)
-	for _, property := range header.Properties {
-		values = append(values, RefValue(property.Name))
-		if property.Kind == PropertyData {
-			values = append(values, property.Value())
-		} else {
-			values = append(values, property.Getter(), property.Setter())
-		}
+	values = append(values, store.unpackValueLocked(header.prototype))
+	shape := store.shapeAt(header.shape)
+	for _, prop := range shape.props {
+		values = append(values, RefValue(prop.name))
+	}
+	for _, packed := range header.values {
+		values = append(values, store.unpackValueLocked(packed))
 	}
 	return values
 }
 
-func rewriteSlotReferences(slot *Slot, replacements map[Ref]Ref) {
+func (store *Store) rewriteSlotReferences(slot *Slot, replacements map[Ref]Ref) {
 	if slot == nil || !slot.Occupied || len(replacements) == 0 {
 		return
 	}
@@ -316,39 +338,64 @@ func rewriteSlotReferences(slot *Slot, replacements map[Ref]Ref) {
 		return ref
 	}
 	if header, ok := objectHeaderForSlot(slot); ok {
-		header.propertyLookup = nil
-		header.Prototype = rewriteValue(header.Prototype)
-		for index := range header.Properties {
-			property := &header.Properties[index]
-			property.Name = rewriteRef(property.Name)
-			if property.Kind == PropertyData {
-				property.SetValue(rewriteValue(property.Value()))
-			} else {
-				property.SetGetter(rewriteValue(property.Getter()))
-				property.SetSetter(rewriteValue(property.Setter()))
+		header.prototype = store.rewriteCompactValueLocked(header.prototype, replacements)
+		for index := range header.values {
+			header.values[index] = store.rewriteCompactValueLocked(header.values[index], replacements)
+		}
+		if header.shape != 0 {
+			shape := store.shapeAt(header.shape)
+			nameChanged := false
+			for _, prop := range shape.props {
+				if _, exists := replacements[prop.name]; exists {
+					nameChanged = true
+					break
+				}
+			}
+			if nameChanged {
+				newShapeID := uint32(0)
+				for _, prop := range shape.props {
+					newShapeID = store.transitionShapeLocked(newShapeID, rewriteRef(prop.name), prop.key, prop.flags)
+				}
+				header.shape = newShapeID
 			}
 		}
 	}
 	switch slot.Kind {
 	case HeapCell:
-		for index := range slot.cell().Fields {
-			slot.cell().Fields[index] = rewriteValue(slot.cell().Fields[index])
+		for index := range slot.cell().fields {
+			slot.cell().fields[index] = store.rewriteCompactValueLocked(slot.cell().fields[index], replacements)
 		}
 	case HeapArray:
-		for index := range slot.array().Elements {
-			slot.array().Elements[index].Value = rewriteValue(slot.array().Elements[index].Value)
+		arr := slot.array()
+		for index := range arr.dense {
+			arr.dense[index] = store.rewriteCompactValueLocked(arr.dense[index], replacements)
+		}
+		for index := range arr.sparse {
+			arr.sparse[index].value = store.rewriteCompactValueLocked(arr.sparse[index].value, replacements)
 		}
 	case HeapContext:
-		slot.context().bindingLookup = nil
-		slot.context().Parent = rewriteValue(slot.context().Parent)
-		for index := range slot.context().Bindings {
-			binding := &slot.context().Bindings[index]
-			binding.Name = rewriteRef(binding.Name)
-			if binding.Indirect {
-				binding.Target = rewriteRef(binding.Target)
-				binding.TargetName = rewriteRef(binding.TargetName)
-			} else if binding.Initialized {
-				binding.Value = rewriteValue(binding.Value)
+		ctx := slot.context()
+		ctx.parent = store.rewriteCompactValueLocked(ctx.parent, replacements)
+		for index := range ctx.values {
+			if ctx.values[index] != compactUninitialized {
+				ctx.values[index] = store.rewriteCompactValueLocked(ctx.values[index], replacements)
+			}
+		}
+		if ctx.layout != 0 {
+			layout := store.contextLayoutAt(ctx.layout)
+			nameChanged := false
+			for _, desc := range layout.bindings {
+				if _, exists := replacements[desc.name]; exists {
+					nameChanged = true
+					break
+				}
+			}
+			if nameChanged {
+				newLayoutID := uint32(0)
+				for _, desc := range layout.bindings {
+					newLayoutID = store.transitionContextLayoutLocked(newLayoutID, rewriteRef(desc.name), desc.text, desc.mutable, desc.indirect)
+				}
+				ctx.layout = newLayoutID
 			}
 		}
 	case HeapFunction:
@@ -378,13 +425,13 @@ func rewriteSlotReferences(slot *Slot, replacements map[Ref]Ref) {
 	case HeapTypedArray:
 		slot.typedArray().Buffer = rewriteRef(slot.typedArray().Buffer)
 	case HeapMap:
-		for index := range slot.nativeMap().Entries {
-			slot.nativeMap().Entries[index].Key = rewriteValue(slot.nativeMap().Entries[index].Key)
-			slot.nativeMap().Entries[index].Value = rewriteValue(slot.nativeMap().Entries[index].Value)
+		for index := range slot.nativeMap().entries {
+			slot.nativeMap().entries[index].key = store.rewriteCompactValueLocked(slot.nativeMap().entries[index].key, replacements)
+			slot.nativeMap().entries[index].value = store.rewriteCompactValueLocked(slot.nativeMap().entries[index].value, replacements)
 		}
 	case HeapSet:
-		for index := range slot.nativeSet().Values {
-			slot.nativeSet().Values[index] = rewriteValue(slot.nativeSet().Values[index])
+		for index := range slot.nativeSet().values {
+			slot.nativeSet().values[index] = store.rewriteCompactValueLocked(slot.nativeSet().values[index], replacements)
 		}
 	case HeapRegExp:
 		slot.regExp().Pattern = rewriteRef(slot.regExp().Pattern)
@@ -406,19 +453,15 @@ func slotStorageEmpty(slot *Slot) bool {
 	return slot != nil && slot.Kind == HeapInvalid && slot.payload == (slotPayload{})
 }
 
-func objectHeaderStorageEmpty(header ObjectHeader) bool {
-	return header.Prototype == (Value{}) && len(header.Properties) == 0 && header.propertyLookup == nil && !header.NonExtensible && !header.ImmutablePrototype
-}
-
 func (store *Store) initializeSlotPayloadLocked(slot *Slot, kind HeapKind) {
 	slot.payload = store.payloads.allocate(kind)
 	slot.Kind = kind
 	if header, ok := objectHeaderForSlot(slot); ok {
-		header.Prototype = NullValue()
+		header.prototype = compactNull
 	}
 	switch kind {
 	case HeapContext:
-		slot.context().Parent = NullValue()
+		slot.context().parent = compactNull
 	}
 }
 
@@ -431,7 +474,7 @@ func (store *Store) clearSlotPayloadLocked(slot *Slot) error {
 	return nil
 }
 
-func cloneRegion(region *Region) Region {
+func (store *Store) cloneRegion(region *Region) Region {
 	result := Region{
 		ID:       region.ID,
 		Owner:    region.Owner,
@@ -440,7 +483,7 @@ func cloneRegion(region *Region) Region {
 		Slots:    make([]Slot, len(region.Slots)),
 	}
 	for index, slot := range region.Slots {
-		result.Slots[index] = cloneSlot(slot)
+		result.Slots[index] = store.cloneSlot(slot)
 	}
 	return result
 }

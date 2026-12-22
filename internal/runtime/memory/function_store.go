@@ -160,7 +160,7 @@ func (store *Store) DerefFunction(owner ownership.OwnerID, ref Ref) (Function, e
 	if slot.Kind != HeapFunction {
 		return Function{}, typeError(ref, slot.Kind, HeapFunction)
 	}
-	return cloneFunction(*slot.function()), nil
+	return store.cloneFunctionSnapshotLocked(*slot.function()), nil
 }
 
 // LoadFunction returns an immutable execution view backed by Store-owned
@@ -235,9 +235,6 @@ func (store *Store) initializeFunctionLocked(owner ownership.OwnerID, ref Ref, f
 	} else if function.LexicalThis != (Value{}) {
 		return fmt.Errorf("%w: dynamic-this Function retains a lexical receiver", ErrInvalidFunction)
 	}
-	if function.ObjectHeader.Prototype == (Value{}) {
-		function.ObjectHeader.Prototype = NullValue()
-	}
 	if err := store.validateOptionalTypedValueLocked(owner, function.Name, HeapString, "Function name", internal); err != nil {
 		return err
 	}
@@ -278,6 +275,7 @@ func (store *Store) initializeFunctionLocked(owner ownership.OwnerID, ref Ref, f
 		function.Constants = originalConstants
 	}
 	*slot.function() = storeFunction(function, shareExecutable, shareConstants)
+	slot.function().header.prototype = compactNull
 	store.stats.LiveBytes += uint64(len(slot.function().Code)) + slot.function().Locations.StorageBytes()
 	return nil
 }

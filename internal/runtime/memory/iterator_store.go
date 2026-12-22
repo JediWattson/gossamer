@@ -48,7 +48,7 @@ func (store *Store) DerefIterator(owner ownership.OwnerID, ref Ref) (Iterator, e
 	if slot.Kind != HeapIterator {
 		return Iterator{}, typeError(ref, slot.Kind, HeapIterator)
 	}
-	return cloneIterator(*slot.iterator()), nil
+	return store.cloneIteratorSnapshotLocked(*slot.iterator()), nil
 }
 
 func (store *Store) AdvanceIterator(owner ownership.OwnerID, ref Ref) (IteratorStep, error) {
@@ -72,13 +72,13 @@ func (store *Store) AdvanceIterator(owner ownership.OwnerID, ref Ref) (IteratorS
 	position := slot.iterator().Next
 	switch slot.iterator().Kind {
 	case IteratorArrayKeys, IteratorArrayValues, IteratorArrayEntries:
-		if position >= target.array().Length {
+		if position >= target.array().length {
 			step.Done = true
 			break
 		}
 		value := UndefinedValue()
-		if index, present := arrayElementPosition(target.array().Elements, position); present {
-			value = target.array().Elements[index].Value
+		if packed, present := arrayGetCompactLocked(target.array(), position); present {
+			value = store.unpackValueLocked(packed)
 		}
 		if slot.iterator().Kind == IteratorArrayKeys {
 			step.Value = NumberValue(float64(position))
@@ -105,27 +105,27 @@ func (store *Store) AdvanceIterator(owner ownership.OwnerID, ref Ref) (IteratorS
 		step.Text = text[position : position+uint32(size)]
 		slot.iterator().Next += uint32(size)
 	case IteratorMapKeys, IteratorMapValues, IteratorMapEntries:
-		if uint64(position) >= uint64(len(target.nativeMap().Entries)) {
+		if uint64(position) >= uint64(len(target.nativeMap().entries)) {
 			step.Done = true
 			break
 		}
-		entry := target.nativeMap().Entries[position]
+		entry := target.nativeMap().entries[position]
 		if slot.iterator().Kind == IteratorMapKeys {
-			step.Value = entry.Key
+			step.Value = store.unpackValueLocked(entry.key)
 		} else if slot.iterator().Kind == IteratorMapEntries {
 			step.Pair = true
-			step.Key = entry.Key
-			step.Value = entry.Value
+			step.Key = store.unpackValueLocked(entry.key)
+			step.Value = store.unpackValueLocked(entry.value)
 		} else {
-			step.Value = entry.Value
+			step.Value = store.unpackValueLocked(entry.value)
 		}
 		slot.iterator().Next++
 	case IteratorSetValues, IteratorSetEntries:
-		if uint64(position) >= uint64(len(target.nativeSet().Values)) {
+		if uint64(position) >= uint64(len(target.nativeSet().values)) {
 			step.Done = true
 			break
 		}
-		value := target.nativeSet().Values[position]
+		value := store.unpackValueLocked(target.nativeSet().values[position])
 		if slot.iterator().Kind == IteratorSetEntries {
 			step.Pair = true
 			step.Key = value

@@ -108,34 +108,16 @@ type Object struct {
 	ObjectHeader
 }
 
+type objectStorage struct {
+	header objectHeader
+}
+
 func cloneObject(object Object) Object {
 	return Object{ObjectHeader: cloneObjectHeader(object.ObjectHeader)}
 }
 
-func objectHeaderForSlot(slot *Slot) (*ObjectHeader, bool) {
-	if slot == nil || slot.payload.pointer == nil {
-		return nil, false
-	}
-	switch slot.Kind {
-	case HeapObject:
-		return &slot.object().ObjectHeader, true
-	case HeapArray:
-		return &slot.array().ObjectHeader, true
-	case HeapFunction:
-		return &slot.function().ObjectHeader, true
-	case HeapPromise:
-		return &slot.promise().ObjectHeader, true
-	case HeapMap:
-		return &slot.nativeMap().ObjectHeader, true
-	case HeapSet:
-		return &slot.nativeSet().ObjectHeader, true
-	case HeapError:
-		return &slot.errorObject().ObjectHeader, true
-	case HeapIterator:
-		return &slot.iterator().ObjectHeader, true
-	default:
-		return nil, false
-	}
+func (store *Store) cloneObjectSnapshotLocked(object objectStorage) Object {
+	return Object{ObjectHeader: store.snapshotObjectHeaderLocked(object.header)}
 }
 
 func objectHeaderTypeError(ref Ref, kind HeapKind) error {

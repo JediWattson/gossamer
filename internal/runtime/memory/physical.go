@@ -87,6 +87,8 @@ func (store *Store) PhysicalStats() PhysicalStats {
 	functionCodeStorage := make(map[unsafe.Pointer]struct{})
 	functionLocationStorage := make(map[unsafe.Pointer]struct{})
 	functionConstantStorage := make(map[unsafe.Pointer]struct{})
+	seenShapeLookups := make(map[uint32]struct{})
+	seenContextLookups := make(map[uint32]struct{})
 	for _, region := range store.regions {
 		if region == nil {
 			continue
@@ -100,13 +102,26 @@ func (store *Store) PhysicalStats() PhysicalStats {
 			}
 			result.OccupiedSlotBytes += result.SlotSizeBytes
 			result.PayloadBytes += slotPayloadCapacityBytes(slot, functionStorage)
-			if header, ok := objectHeaderForSlot(slot); ok && header.propertyLookup != nil {
-				result.SemanticLookupIndexes++
-				result.SemanticLookupEntries += uint64(len(header.propertyLookup))
+			if header, ok := objectHeaderForSlot(slot); ok {
+				if _, seen := seenShapeLookups[header.shape]; !seen {
+					shape := store.shapeAt(header.shape)
+					if shape.lookup != nil {
+						seenShapeLookups[header.shape] = struct{}{}
+						result.SemanticLookupIndexes++
+						result.SemanticLookupEntries += uint64(len(shape.lookup))
+					}
+				}
 			}
-			if slot.Kind == HeapContext && slot.context().bindingLookup != nil {
-				result.SemanticLookupIndexes++
-				result.SemanticLookupEntries += uint64(len(slot.context().bindingLookup))
+			if slot.Kind == HeapContext {
+				ctx := slot.context()
+				if _, seen := seenContextLookups[ctx.layout]; !seen {
+					layout := store.contextLayoutAt(ctx.layout)
+					if layout.lookup != nil {
+						seenContextLookups[ctx.layout] = struct{}{}
+						result.SemanticLookupIndexes++
+						result.SemanticLookupEntries += uint64(len(layout.lookup))
+					}
+				}
 			}
 			if slot.Kind == HeapFunction {
 				result.FunctionCodeBytes += uniqueSliceCapacityBytes(slot.function().Code, functionCodeStorage)
@@ -136,13 +151,13 @@ func slotPayloadCapacityBytes(slot *Slot, functionStorage map[unsafe.Pointer]str
 	bytes := objectHeaderCapacityBytes(slot)
 	switch slot.Kind {
 	case HeapCell:
-		bytes += sliceCapacityBytes(slot.cell().Fields)
+		bytes += sliceCapacityBytes(slot.cell().fields)
 	case HeapString:
 		bytes += uint64(len(slot.stringObject().Text))
 	case HeapArray:
-		bytes += sliceCapacityBytes(slot.array().Elements)
+		bytes += sliceCapacityBytes(slot.array().dense) + sliceCapacityBytes(slot.array().sparse)
 	case HeapContext:
-		bytes += sliceCapacityBytes(slot.context().Bindings)
+		bytes += sliceCapacityBytes(slot.context().values)
 	case HeapFunction:
 		bytes += uniqueSliceCapacityBytes(slot.function().Code, functionStorage)
 		bytes += uniqueSliceCapacityBytes(slot.function().Locations.storage(), functionStorage)
@@ -155,9 +170,9 @@ func slotPayloadCapacityBytes(slot *Slot, functionStorage map[unsafe.Pointer]str
 	case HeapArrayBuffer:
 		bytes += uint64(cap(slot.arrayBuffer().Bytes))
 	case HeapMap:
-		bytes += sliceCapacityBytes(slot.nativeMap().Entries)
+		bytes += sliceCapacityBytes(slot.nativeMap().entries)
 	case HeapSet:
-		bytes += sliceCapacityBytes(slot.nativeSet().Values)
+		bytes += sliceCapacityBytes(slot.nativeSet().values)
 	case HeapError:
 		bytes += sliceCapacityBytes(slot.errorObject().Errors)
 	case HeapWeakMap:
@@ -174,7 +189,7 @@ func objectHeaderCapacityBytes(slot *Slot) uint64 {
 	if !ok {
 		return 0
 	}
-	return sliceCapacityBytes(header.Properties)
+	return sliceCapacityBytes(header.values)
 }
 
 func sliceCapacityBytes[T any](values []T) uint64 {

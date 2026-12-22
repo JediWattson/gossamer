@@ -229,25 +229,25 @@ func (arena *typedPayloadArena[T]) check(expected uint64) error {
 }
 
 type payloadAllocator struct {
-	cells        typedPayloadArena[Cell]
+	cells        typedPayloadArena[cellStorage]
 	strings      typedPayloadArena[StringObject]
-	objects      typedPayloadArena[Object]
-	arrays       typedPayloadArena[Array]
-	contexts     typedPayloadArena[Context]
-	functions    typedPayloadArena[Function]
-	promises     typedPayloadArena[Promise]
+	objects      typedPayloadArena[objectStorage]
+	arrays       typedPayloadArena[arrayStorage]
+	contexts     typedPayloadArena[contextStorage]
+	functions    typedPayloadArena[functionStorage]
+	promises     typedPayloadArena[promiseStorage]
 	bigInts      typedPayloadArena[BigInt]
 	symbols      typedPayloadArena[Symbol]
 	arrayBuffers typedPayloadArena[ArrayBuffer]
 	typedArrays  typedPayloadArena[TypedArray]
-	maps         typedPayloadArena[Map]
-	sets         typedPayloadArena[Set]
+	maps         typedPayloadArena[mapStorage]
+	sets         typedPayloadArena[setStorage]
 	dates        typedPayloadArena[Date]
 	regExps      typedPayloadArena[RegExp]
-	errors       typedPayloadArena[ErrorObject]
+	errors       typedPayloadArena[errorStorage]
 	weakMaps     typedPayloadArena[WeakMap]
 	weakSets     typedPayloadArena[WeakSet]
-	iterators    typedPayloadArena[Iterator]
+	iterators    typedPayloadArena[iteratorStorage]
 	hostObjects  typedPayloadArena[HostObject]
 }
 
@@ -333,19 +333,19 @@ func (allocator *payloadAllocator) release(kind HeapKind, payload *slotPayload) 
 	}
 	switch kind {
 	case HeapCell:
-		return allocator.cells.release(payload.handle, typedPayloadPointer[Cell](payload))
+		return allocator.cells.release(payload.handle, typedPayloadPointer[cellStorage](payload))
 	case HeapString:
 		return allocator.strings.release(payload.handle, typedPayloadPointer[StringObject](payload))
 	case HeapObject:
-		return allocator.objects.release(payload.handle, typedPayloadPointer[Object](payload))
+		return allocator.objects.release(payload.handle, typedPayloadPointer[objectStorage](payload))
 	case HeapArray:
-		return allocator.arrays.release(payload.handle, typedPayloadPointer[Array](payload))
+		return allocator.arrays.release(payload.handle, typedPayloadPointer[arrayStorage](payload))
 	case HeapContext:
-		return allocator.contexts.release(payload.handle, typedPayloadPointer[Context](payload))
+		return allocator.contexts.release(payload.handle, typedPayloadPointer[contextStorage](payload))
 	case HeapFunction:
-		return allocator.functions.release(payload.handle, typedPayloadPointer[Function](payload))
+		return allocator.functions.release(payload.handle, typedPayloadPointer[functionStorage](payload))
 	case HeapPromise:
-		return allocator.promises.release(payload.handle, typedPayloadPointer[Promise](payload))
+		return allocator.promises.release(payload.handle, typedPayloadPointer[promiseStorage](payload))
 	case HeapBigInt:
 		return allocator.bigInts.release(payload.handle, typedPayloadPointer[BigInt](payload))
 	case HeapSymbol:
@@ -355,21 +355,21 @@ func (allocator *payloadAllocator) release(kind HeapKind, payload *slotPayload) 
 	case HeapTypedArray:
 		return allocator.typedArrays.release(payload.handle, typedPayloadPointer[TypedArray](payload))
 	case HeapMap:
-		return allocator.maps.release(payload.handle, typedPayloadPointer[Map](payload))
+		return allocator.maps.release(payload.handle, typedPayloadPointer[mapStorage](payload))
 	case HeapSet:
-		return allocator.sets.release(payload.handle, typedPayloadPointer[Set](payload))
+		return allocator.sets.release(payload.handle, typedPayloadPointer[setStorage](payload))
 	case HeapDate:
 		return allocator.dates.release(payload.handle, typedPayloadPointer[Date](payload))
 	case HeapRegExp:
 		return allocator.regExps.release(payload.handle, typedPayloadPointer[RegExp](payload))
 	case HeapError:
-		return allocator.errors.release(payload.handle, typedPayloadPointer[ErrorObject](payload))
+		return allocator.errors.release(payload.handle, typedPayloadPointer[errorStorage](payload))
 	case HeapWeakMap:
 		return allocator.weakMaps.release(payload.handle, typedPayloadPointer[WeakMap](payload))
 	case HeapWeakSet:
 		return allocator.weakSets.release(payload.handle, typedPayloadPointer[WeakSet](payload))
 	case HeapIterator:
-		return allocator.iterators.release(payload.handle, typedPayloadPointer[Iterator](payload))
+		return allocator.iterators.release(payload.handle, typedPayloadPointer[iteratorStorage](payload))
 	case HeapHostObject:
 		return allocator.hostObjects.release(payload.handle, typedPayloadPointer[HostObject](payload))
 	default:
@@ -411,19 +411,19 @@ func (allocator *payloadAllocator) checkSlot(kind HeapKind, payload *slotPayload
 	}
 	switch kind {
 	case HeapCell:
-		return checkPayloadPointer(&allocator.cells, payload, typedPayloadPointer[Cell](payload))
+		return checkPayloadPointer(&allocator.cells, payload, typedPayloadPointer[cellStorage](payload))
 	case HeapString:
 		return checkPayloadPointer(&allocator.strings, payload, typedPayloadPointer[StringObject](payload))
 	case HeapObject:
-		return checkPayloadPointer(&allocator.objects, payload, typedPayloadPointer[Object](payload))
+		return checkPayloadPointer(&allocator.objects, payload, typedPayloadPointer[objectStorage](payload))
 	case HeapArray:
-		return checkPayloadPointer(&allocator.arrays, payload, typedPayloadPointer[Array](payload))
+		return checkPayloadPointer(&allocator.arrays, payload, typedPayloadPointer[arrayStorage](payload))
 	case HeapContext:
-		return checkPayloadPointer(&allocator.contexts, payload, typedPayloadPointer[Context](payload))
+		return checkPayloadPointer(&allocator.contexts, payload, typedPayloadPointer[contextStorage](payload))
 	case HeapFunction:
-		return checkPayloadPointer(&allocator.functions, payload, typedPayloadPointer[Function](payload))
+		return checkPayloadPointer(&allocator.functions, payload, typedPayloadPointer[functionStorage](payload))
 	case HeapPromise:
-		return checkPayloadPointer(&allocator.promises, payload, typedPayloadPointer[Promise](payload))
+		return checkPayloadPointer(&allocator.promises, payload, typedPayloadPointer[promiseStorage](payload))
 	case HeapBigInt:
 		return checkPayloadPointer(&allocator.bigInts, payload, typedPayloadPointer[BigInt](payload))
 	case HeapSymbol:
@@ -433,21 +433,21 @@ func (allocator *payloadAllocator) checkSlot(kind HeapKind, payload *slotPayload
 	case HeapTypedArray:
 		return checkPayloadPointer(&allocator.typedArrays, payload, typedPayloadPointer[TypedArray](payload))
 	case HeapMap:
-		return checkPayloadPointer(&allocator.maps, payload, typedPayloadPointer[Map](payload))
+		return checkPayloadPointer(&allocator.maps, payload, typedPayloadPointer[mapStorage](payload))
 	case HeapSet:
-		return checkPayloadPointer(&allocator.sets, payload, typedPayloadPointer[Set](payload))
+		return checkPayloadPointer(&allocator.sets, payload, typedPayloadPointer[setStorage](payload))
 	case HeapDate:
 		return checkPayloadPointer(&allocator.dates, payload, typedPayloadPointer[Date](payload))
 	case HeapRegExp:
 		return checkPayloadPointer(&allocator.regExps, payload, typedPayloadPointer[RegExp](payload))
 	case HeapError:
-		return checkPayloadPointer(&allocator.errors, payload, typedPayloadPointer[ErrorObject](payload))
+		return checkPayloadPointer(&allocator.errors, payload, typedPayloadPointer[errorStorage](payload))
 	case HeapWeakMap:
 		return checkPayloadPointer(&allocator.weakMaps, payload, typedPayloadPointer[WeakMap](payload))
 	case HeapWeakSet:
 		return checkPayloadPointer(&allocator.weakSets, payload, typedPayloadPointer[WeakSet](payload))
 	case HeapIterator:
-		return checkPayloadPointer(&allocator.iterators, payload, typedPayloadPointer[Iterator](payload))
+		return checkPayloadPointer(&allocator.iterators, payload, typedPayloadPointer[iteratorStorage](payload))
 	case HeapHostObject:
 		return checkPayloadPointer(&allocator.hostObjects, payload, typedPayloadPointer[HostObject](payload))
 	default:

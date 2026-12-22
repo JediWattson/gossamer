@@ -18,7 +18,7 @@ func (store *Store) AllocObject(owner ownership.OwnerID, regionID RegionID) (Ref
 		return Ref{}, err
 	}
 	_, slot, _ := store.slotLocked(ref)
-	slot.object().Prototype = NullValue()
+	slot.object().header.prototype = compactNull
 	return ref, nil
 }
 
@@ -35,7 +35,7 @@ func (store *Store) DerefObject(owner ownership.OwnerID, ref Ref) (Object, error
 	if slot.Kind != HeapObject {
 		return Object{}, typeError(ref, slot.Kind, HeapObject)
 	}
-	return cloneObject(*slot.object()), nil
+	return store.cloneObjectSnapshotLocked(*slot.object()), nil
 }
 
 // DerefObjectHeader returns the prototype and named own properties for any
@@ -54,7 +54,7 @@ func (store *Store) DerefObjectHeader(owner ownership.OwnerID, ref Ref) (ObjectH
 	if !ok {
 		return ObjectHeader{}, objectHeaderTypeError(ref, slot.Kind)
 	}
-	return cloneObjectHeader(*header), nil
+	return store.snapshotObjectHeaderLocked(*header), nil
 }
 
 // SetPrototype replaces object's direct prototype. The value must be null or
@@ -77,8 +77,9 @@ func (store *Store) setPrototypeLocked(owner ownership.OwnerID, object Ref, prot
 	if !ok {
 		return objectHeaderTypeError(object, slot.Kind)
 	}
-	if header.ImmutablePrototype && !internal {
-		if prototype == header.Prototype {
+	if header.immutablePrototype() && !internal {
+		currentPrototype := store.unpackValueLocked(header.prototype)
+		if prototype == currentPrototype {
 			return nil
 		}
 		return fmt.Errorf("%w: immutable Object prototype", ErrReadOnlyProperty)
@@ -98,11 +99,11 @@ func (store *Store) setPrototypeLocked(owner ownership.OwnerID, object Ref, prot
 			return err
 		}
 	}
-	prototype, err = store.replaceValueLocked(owner, region, slot, header.Prototype, prototype, internal)
+	prototype, err = store.replaceValueLocked(owner, region, slot, store.unpackValueLocked(header.prototype), prototype, internal)
 	if err != nil {
 		return err
 	}
-	header.Prototype = prototype
+	header.prototype = store.packValueLocked(prototype)
 	return nil
 }
 
@@ -126,8 +127,7 @@ func (store *Store) setObjectIntegrityLocked(owner ownership.OwnerID, object Ref
 	if !ok {
 		return objectHeaderTypeError(object, slot.Kind)
 	}
-	header.NonExtensible = nonExtensible
-	header.ImmutablePrototype = immutablePrototype
+	header.setIntegrity(nonExtensible, immutablePrototype)
 	return nil
 }
 
@@ -161,16 +161,19 @@ func (store *Store) setPropertyLocked(owner ownership.OwnerID, object, name Ref,
 		return err
 	}
 	if index >= 0 {
-		property := header.Properties[index]
-		if property.Kind == PropertyAccessor {
+		shape := store.shapeAt(header.shape)
+		prop := shape.props[index]
+		if prop.kind() == PropertyAccessor {
 			return fmt.Errorf("%w: %s", ErrAccessorProperty, key)
 		}
-		if !property.Writable && !internal {
+		if !prop.writable() && !internal {
 			return fmt.Errorf("%w: %s", ErrReadOnlyProperty, key)
 		}
-		property.SetValue(value)
-		property.Name = Ref{}
-		return store.definePropertyLocked(owner, object, name, property, internal)
+		previous := store.propertyFromShapeLocked(*header, prop)
+		descriptor := previous
+		descriptor.Name = Ref{}
+		descriptor.SetValue(value)
+		return store.definePropertyLocked(owner, object, name, descriptor, internal)
 	}
 	return store.definePropertyLocked(owner, object, name, DataProperty(value, true, true, true), internal)
 }
@@ -211,7 +214,9 @@ func (store *Store) definePropertyLocked(owner ownership.OwnerID, object, name R
 		return err
 	}
 	if index >= 0 {
-		previous := header.Properties[index]
+		shape := store.shapeAt(header.shape)
+		prop := shape.props[index]
+		previous := store.propertyFromShapeLocked(*header, prop)
 		if !internal {
 			if err := compatiblePropertyDescriptor(previous, descriptor); err != nil {
 				return fmt.Errorf("%w: %s", err, key)
@@ -221,11 +226,25 @@ func (store *Store) definePropertyLocked(owner ownership.OwnerID, object, name R
 		if err != nil {
 			return err
 		}
-		prepared.Name = previous.Name
-		header.Properties[index] = prepared
+		newFlags := packShapePropertyFlags(descriptor)
+		var packed [2]compactValue
+		if descriptor.Kind == PropertyData {
+			packed[0] = store.packValueLocked(prepared.Value())
+		} else {
+			packed[0] = store.packValueLocked(prepared.Getter())
+			packed[1] = store.packValueLocked(prepared.Setter())
+		}
+		if newFlags == prop.flags {
+			header.values[prop.offset] = packed[0]
+			if newFlags&shapePropAccessor != 0 {
+				header.values[prop.offset+1] = packed[1]
+			}
+			return nil
+		}
+		store.rebuildObjectHeaderShapeLocked(header, -1, index, newFlags, packed)
 		return nil
 	}
-	if header.NonExtensible && !internal {
+	if header.nonExtensible() && !internal {
 		return fmt.Errorf("%w: Object is not extensible", ErrReadOnlyProperty)
 	}
 	preparedName, err := store.replaceValueLocked(owner, region, slot, Value{}, RefValue(name), internal)
@@ -237,10 +256,12 @@ func (store *Store) definePropertyLocked(owner ownership.OwnerID, object, name R
 		_, _ = store.replaceValueLocked(owner, region, slot, preparedName, Value{}, true)
 		return err
 	}
-	prepared.Name = preparedName.Ref()
-	header.Properties = append(header.Properties, prepared)
-	if header.propertyLookup != nil {
-		header.propertyLookup[key] = uint32(len(header.Properties) - 1)
+	newFlags := packShapePropertyFlags(descriptor)
+	header.shape = store.transitionShapeLocked(header.shape, preparedName.Ref(), key, newFlags)
+	if descriptor.Kind == PropertyData {
+		header.values = append(header.values, store.packValueLocked(prepared.Value()))
+	} else {
+		header.values = append(header.values, store.packValueLocked(prepared.Getter()), store.packValueLocked(prepared.Setter()))
 	}
 	return nil
 }
@@ -350,7 +371,7 @@ func (store *Store) GetOwnPropertyDescriptor(owner ownership.OwnerID, object, na
 	if index < 0 {
 		return Property{}, false, nil
 	}
-	return header.Properties[index], true, nil
+	return store.propertyFromShapeLocked(*header, store.shapeAt(header.shape).props[index]), true, nil
 }
 
 // ResolvePropertyDescriptor returns the nearest named descriptor and the
@@ -388,18 +409,19 @@ func (store *Store) ResolvePropertyDescriptor(owner ownership.OwnerID, object, n
 			return Ref{}, Property{}, false, lookupErr
 		}
 		if index >= 0 {
-			return current, header.Properties[index], true, nil
+			return current, store.propertyFromShapeLocked(*header, store.shapeAt(header.shape).props[index]), true, nil
 		}
-		if header.Prototype.Kind() == ValueNull {
+		prototype := store.unpackValueLocked(header.prototype)
+		if prototype.Kind() == ValueNull {
 			return Ref{}, Property{}, false, nil
 		}
-		if !header.Prototype.IsRef() {
-			return Ref{}, Property{}, false, fmt.Errorf("%w: Object prototype has kind %d", ErrTypeMismatch, header.Prototype.Kind())
+		if !prototype.IsRef() {
+			return Ref{}, Property{}, false, fmt.Errorf("%w: Object prototype has kind %d", ErrTypeMismatch, prototype.Kind())
 		}
 		if visited >= store.stats.LiveSlots {
 			return Ref{}, Property{}, false, ErrPrototypeCycle
 		}
-		current = header.Prototype.Ref()
+		current = prototype.Ref()
 		_, slot, err = store.readSlotLocked(owner, current)
 		if err != nil {
 			return Ref{}, Property{}, false, err
@@ -429,10 +451,12 @@ func (store *Store) DeleteProperty(owner ownership.OwnerID, object, name Ref) (b
 	if err != nil || index < 0 {
 		return false, err
 	}
-	property := header.Properties[index]
-	if !property.Configurable {
+	shape := store.shapeAt(header.shape)
+	prop := shape.props[index]
+	if !prop.configurable() {
 		return false, nil
 	}
+	property := store.propertyFromShapeLocked(*header, prop)
 	if _, err := store.replaceValueLocked(owner, region, slot, RefValue(property.Name), Value{}, false); err != nil {
 		return false, err
 	}
@@ -441,12 +465,7 @@ func (store *Store) DeleteProperty(owner ownership.OwnerID, object, name Ref) (b
 			return false, err
 		}
 	}
-	copy(header.Properties[index:], header.Properties[index+1:])
-	header.Properties[len(header.Properties)-1] = Property{}
-	header.Properties = header.Properties[:len(header.Properties)-1]
-	// Compaction changes every following insertion index. Rebuild lazily on
-	// the next high-degree lookup instead of doing extra key dereferences here.
-	header.propertyLookup = nil
+	store.rebuildObjectHeaderShapeLocked(header, index, -1, 0, [2]compactValue{})
 	return true, nil
 }
 
@@ -469,10 +488,14 @@ func (store *Store) rejectPrototypeCycleLocked(object, prototype Ref) error {
 		if !ok {
 			return objectHeaderTypeError(current, slot.Kind)
 		}
-		if header.Prototype.Kind() == ValueNull {
+		if header.prototype == compactNull {
 			return nil
 		}
-		current = header.Prototype.Ref()
+		next := store.unpackValueLocked(header.prototype)
+		if !next.IsRef() {
+			return fmt.Errorf("%w: Object prototype has kind %d", ErrTypeMismatch, next.Kind())
+		}
+		current = next.Ref()
 	}
 }
 
@@ -520,54 +543,5 @@ func (store *Store) findPropertyLocked(slot *Slot, key propertyKey) (int, error)
 	if !ok {
 		return -1, objectHeaderTypeError(Ref{}, slot.Kind)
 	}
-	if len(header.Properties) >= semanticLookupIndexThreshold {
-		if err := store.ensurePropertyLookupLocked(header); err != nil {
-			return -1, err
-		}
-		index, found := header.propertyLookup[key]
-		if !found {
-			return -1, nil
-		}
-		return store.validatePropertyLookupLocked(header, index, key)
-	}
-	for index, property := range header.Properties {
-		propertyKey, err := store.propertyKeyLocked(property.Name)
-		if err != nil {
-			return -1, err
-		}
-		if propertyKey == key {
-			return index, nil
-		}
-	}
-	return -1, nil
-}
-
-func (store *Store) ensurePropertyLookupLocked(header *ObjectHeader) error {
-	if header.propertyLookup != nil {
-		return nil
-	}
-	lookup := make(map[propertyKey]uint32, len(header.Properties))
-	for index, property := range header.Properties {
-		key, err := store.propertyKeyLocked(property.Name)
-		if err != nil {
-			return err
-		}
-		lookup[key] = uint32(index)
-	}
-	header.propertyLookup = lookup
-	return nil
-}
-
-func (store *Store) validatePropertyLookupLocked(header *ObjectHeader, index uint32, key propertyKey) (int, error) {
-	if uint64(index) >= uint64(len(header.Properties)) {
-		return -1, fmt.Errorf("%w: property lookup %s points outside Object", ErrInvariantViolation, key)
-	}
-	actual, err := store.propertyKeyLocked(header.Properties[index].Name)
-	if err != nil {
-		return -1, err
-	}
-	if actual != key {
-		return -1, fmt.Errorf("%w: property lookup %s points to %s", ErrInvariantViolation, key, actual)
-	}
-	return int(index), nil
+	return store.findShapePropertyLocked(header, key)
 }

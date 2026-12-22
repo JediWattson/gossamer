@@ -184,6 +184,10 @@ type Store struct {
 	promotionsByDestination map[Ref]map[promotionKey]struct{}
 	slotBuffers             [][]Slot
 	payloads                payloadAllocator
+	shapes                  []objectShape
+	contextLayouts          []contextLayout
+	overflowRefs            []Ref
+	overflowRefIndex        map[Ref]uint64
 	stats                   Stats
 
 	sharedOwner ownership.OwnerID
@@ -293,7 +297,7 @@ func (store *Store) Region(id RegionID) (Region, error) {
 		}
 		return Region{}, fmt.Errorf("%w: R%d", ErrUnknownRegion, id)
 	}
-	return cloneRegion(region), nil
+	return store.cloneRegion(region), nil
 }
 
 // RegionMetadata returns state and capacity without cloning any Slot payload.
@@ -407,7 +411,7 @@ func (store *Store) DerefCell(owner ownership.OwnerID, ref Ref) (Cell, error) {
 	if slot.Kind != HeapCell {
 		return Cell{}, typeError(ref, slot.Kind, HeapCell)
 	}
-	return cloneCell(*slot.cell()), nil
+	return store.cloneCellSnapshotLocked(*slot.cell()), nil
 }
 
 // DerefString returns the immutable native string payload for ref.
@@ -428,14 +432,22 @@ func (store *Store) DerefString(owner ownership.OwnerID, ref Ref) (string, error
 }
 
 func (store *Store) Get(owner ownership.OwnerID, ref Ref, field int) (Value, error) {
-	cell, err := store.Deref(owner, ref)
+	if store == nil {
+		return Value{}, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	_, slot, err := store.readSlotLocked(owner, ref)
 	if err != nil {
 		return Value{}, err
 	}
-	if field < 0 || field >= len(cell.Fields) {
+	if slot.Kind != HeapCell {
+		return Value{}, typeError(ref, slot.Kind, HeapCell)
+	}
+	if field < 0 || field >= len(slot.cell().fields) {
 		return Value{}, fmt.Errorf("%w: %d", ErrInvalidField, field)
 	}
-	return cell.Fields[field], nil
+	return store.unpackValueLocked(slot.cell().fields[field]), nil
 }
 
 func (store *Store) Set(owner ownership.OwnerID, object Ref, field int, value Value) error {
@@ -459,12 +471,12 @@ func (store *Store) setLocked(owner ownership.OwnerID, object Ref, field int, va
 		return typeError(object, slot.Kind, HeapCell)
 	}
 	old := Value{}
-	if field < len(slot.cell().Fields) {
-		old = slot.cell().Fields[field]
+	if field < len(slot.cell().fields) {
+		old = store.unpackValueLocked(slot.cell().fields[field])
 	}
 	if old == value {
-		if field >= len(slot.cell().Fields) {
-			slot.cell().Fields = append(slot.cell().Fields, make([]Value, field-len(slot.cell().Fields)+1)...)
+		if field >= len(slot.cell().fields) {
+			slot.cell().fields = append(slot.cell().fields, make([]compactValue, field-len(slot.cell().fields)+1)...)
 		}
 		return nil
 	}
@@ -472,10 +484,10 @@ func (store *Store) setLocked(owner ownership.OwnerID, object Ref, field int, va
 	if err != nil {
 		return err
 	}
-	if field >= len(slot.cell().Fields) {
-		slot.cell().Fields = append(slot.cell().Fields, make([]Value, field-len(slot.cell().Fields)+1)...)
+	if field >= len(slot.cell().fields) {
+		slot.cell().fields = append(slot.cell().fields, make([]compactValue, field-len(slot.cell().fields)+1)...)
 	}
-	slot.cell().Fields[field] = value
+	slot.cell().fields[field] = store.packValueLocked(value)
 	return nil
 }
 
@@ -670,7 +682,7 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 			if !sourceSlot.Occupied {
 				continue
 			}
-			oldReferences = appendSlotReferences(oldReferences[:0], sourceSlot)
+			oldReferences = store.appendSlotReferences(oldReferences[:0], sourceSlot)
 			for _, value := range oldReferences {
 				if !value.IsRef() {
 					continue
@@ -710,7 +722,7 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 			if !sourceSlot.Occupied {
 				continue
 			}
-			oldReferences = appendSlotReferences(oldReferences[:0], sourceSlot)
+			oldReferences = store.appendSlotReferences(oldReferences[:0], sourceSlot)
 			rewrite := false
 			for _, value := range oldReferences {
 				if value.IsRef() && replacements[value.Ref()] != (Ref{}) {
@@ -733,8 +745,8 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 					return 0, err
 				}
 			}
-			rewriteSlotReferences(sourceSlot, replacements)
-			newReferences = appendSlotReferences(newReferences[:0], sourceSlot)
+			store.rewriteSlotReferences(sourceSlot, replacements)
+			newReferences = store.appendSlotReferences(newReferences[:0], sourceSlot)
 			for _, value := range newReferences {
 				if !value.IsRef() {
 					continue
@@ -772,7 +784,7 @@ func (store *Store) freeLocked(owner ownership.OwnerID, ref Ref, internal bool) 
 	if err != nil {
 		return err
 	}
-	selfIncoming, err := selfReferenceCount(slot, ref)
+	selfIncoming, err := store.selfReferenceCount(slot, ref)
 	if err != nil {
 		return err
 	}
@@ -814,8 +826,8 @@ func (store *Store) freeLocked(owner ownership.OwnerID, ref Ref, internal bool) 
 	return nil
 }
 
-func selfReferenceCount(slot *Slot, target Ref) (uint32, error) {
-	references := appendSlotReferences(nil, slot)
+func (store *Store) selfReferenceCount(slot *Slot, target Ref) (uint32, error) {
+	references := store.appendSlotReferences(nil, slot)
 	var count uint32
 	for _, value := range references {
 		if !value.IsRef() || value.Ref() != target {
@@ -1457,7 +1469,7 @@ func (store *Store) unlinkSlotLocked(region *Region, slot *Slot) error {
 }
 
 func (store *Store) unlinkSlotWithScratchLocked(region *Region, slot *Slot, references []Value) ([]Value, error) {
-	references = appendSlotReferences(references[:0], slot)
+	references = store.appendSlotReferences(references[:0], slot)
 	for _, value := range references {
 		if !value.IsRef() {
 			continue
@@ -1835,7 +1847,7 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 				queue = append(queue, pending...)
 				delete(pendingEphemerons, ref)
 			}
-			references = appendSlotReferences(references[:0], slot)
+			references = store.appendSlotReferences(references[:0], slot)
 			for reference, value := range references {
 				if value.IsRef() {
 					queue = append(queue, copyCandidate{
@@ -1902,8 +1914,8 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 		copyRef := mapping[source]
 		switch sourceSlot.Kind {
 		case HeapCell:
-			for field, value := range sourceSlot.cell().Fields {
-				value = remapValue(value, mapping)
+			for field, packed := range sourceSlot.cell().fields {
+				value := remapValue(store.unpackValueLocked(packed), mapping)
 				if err := store.setLocked(to, copyRef, field, value, true); err != nil {
 					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 					return nil, err
@@ -1914,36 +1926,49 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 		case HeapObject:
 			// The shared object header is copied after the typed payload.
 		case HeapArray:
-			if err := store.setArrayLengthLocked(to, copyRef, sourceSlot.array().Length, true); err != nil {
+			if err := store.setArrayLengthLocked(to, copyRef, sourceSlot.array().length, true); err != nil {
 				_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 				return nil, err
 			}
-			for _, element := range sourceSlot.array().Elements {
-				if err := store.setArrayElementLocked(to, copyRef, element.Index, remapValue(element.Value, mapping), true); err != nil {
+			for index, packed := range sourceSlot.array().dense {
+				if packed == compactHole {
+					continue
+				}
+				if err := store.setArrayElementLocked(to, copyRef, uint32(index), remapValue(store.unpackValueLocked(packed), mapping), true); err != nil {
+					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
+					return nil, err
+				}
+			}
+			for _, element := range sourceSlot.array().sparse {
+				if err := store.setArrayElementLocked(to, copyRef, element.index, remapValue(store.unpackValueLocked(element.value), mapping), true); err != nil {
 					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 					return nil, err
 				}
 			}
 		case HeapContext:
-			if err := store.setContextParentLocked(to, copyRef, remapValue(sourceSlot.context().Parent, mapping), true); err != nil {
+			ctx := sourceSlot.context()
+			if err := store.setContextParentLocked(to, copyRef, remapValue(store.unpackValueLocked(ctx.parent), mapping), true); err != nil {
 				_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 				return nil, err
 			}
-			for _, binding := range sourceSlot.context().Bindings {
-				name := remapRef(binding.Name, mapping)
-				if binding.Indirect {
-					if err := store.declareIndirectBindingLocked(to, copyRef, name, remapRef(binding.Target, mapping), remapRef(binding.TargetName, mapping), true); err != nil {
+			layout := store.contextLayoutAt(ctx.layout)
+			for _, desc := range layout.bindings {
+				name := remapRef(desc.name, mapping)
+				if desc.indirect {
+					target := store.unpackRefLocked(ctx.values[desc.offset])
+					targetName := store.unpackRefLocked(ctx.values[desc.offset+1])
+					if err := store.declareIndirectBindingLocked(to, copyRef, name, remapRef(target, mapping), remapRef(targetName, mapping), true); err != nil {
 						_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 						return nil, err
 					}
 					continue
 				}
-				if err := store.declareBindingLocked(to, copyRef, name, binding.Mutable, true); err != nil {
+				if err := store.declareBindingLocked(to, copyRef, name, desc.mutable, true); err != nil {
 					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 					return nil, err
 				}
-				if binding.Initialized {
-					if err := store.initializeBindingLocked(to, copyRef, name, remapValue(binding.Value, mapping), true); err != nil {
+				if packed := ctx.values[desc.offset]; packed != compactUninitialized {
+					if err := store.initializeBindingLocked(to, copyRef, name, remapValue(store.unpackValueLocked(packed), mapping), true); err != nil {
 						_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 						return nil, err
 					}
@@ -2009,15 +2034,15 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 				return nil, err
 			}
 		case HeapMap:
-			for _, entry := range sourceSlot.nativeMap().Entries {
-				if err := store.mapSetLocked(to, copyRef, remapValue(entry.Key, mapping), remapValue(entry.Value, mapping), true); err != nil {
+			for _, entry := range sourceSlot.nativeMap().entries {
+				if err := store.mapSetLocked(to, copyRef, remapValue(store.unpackValueLocked(entry.key), mapping), remapValue(store.unpackValueLocked(entry.value), mapping), true); err != nil {
 					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 					return nil, err
 				}
 			}
 		case HeapSet:
-			for _, value := range sourceSlot.nativeSet().Values {
-				if err := store.setAddLocked(to, copyRef, remapValue(value, mapping), true); err != nil {
+			for _, value := range sourceSlot.nativeSet().values {
+				if err := store.setAddLocked(to, copyRef, remapValue(store.unpackValueLocked(value), mapping), true); err != nil {
 					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 					return nil, err
 				}
@@ -2035,7 +2060,7 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 				return nil, err
 			}
 		case HeapError:
-			value := cloneError(*sourceSlot.errorObject())
+			value := store.cloneErrorSnapshotLocked(*sourceSlot.errorObject())
 			value.ObjectHeader = ObjectHeader{}
 			value.Message = remapValue(value.Message, mapping)
 			value.Stack = remapValue(value.Stack, mapping)
@@ -2129,24 +2154,26 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 	return result, nil
 }
 
-func (store *Store) copyObjectHeaderLocked(to ownership.OwnerID, copyRef Ref, source ObjectHeader, mapping map[Ref]Ref) error {
-	if err := store.setPrototypeLocked(to, copyRef, remapValue(source.Prototype, mapping), true); err != nil {
+func (store *Store) copyObjectHeaderLocked(to ownership.OwnerID, copyRef Ref, source objectHeader, mapping map[Ref]Ref) error {
+	prototype := remapValue(store.unpackValueLocked(source.prototype), mapping)
+	if err := store.setPrototypeLocked(to, copyRef, prototype, true); err != nil {
 		return err
 	}
-	for _, property := range source.Properties {
-		descriptor := property
+	shape := store.shapeAt(source.shape)
+	for _, prop := range shape.props {
+		descriptor := store.propertyFromShapeLocked(source, prop)
 		descriptor.Name = Ref{}
 		if descriptor.Kind == PropertyData {
-			descriptor.SetValue(remapValue(property.Value(), mapping))
+			descriptor.SetValue(remapValue(descriptor.Value(), mapping))
 		} else {
-			descriptor.SetGetter(remapValue(property.Getter(), mapping))
-			descriptor.SetSetter(remapValue(property.Setter(), mapping))
+			descriptor.SetGetter(remapValue(descriptor.Getter(), mapping))
+			descriptor.SetSetter(remapValue(descriptor.Setter(), mapping))
 		}
-		if err := store.definePropertyLocked(to, copyRef, remapRef(property.Name, mapping), descriptor, true); err != nil {
+		if err := store.definePropertyLocked(to, copyRef, remapRef(prop.name, mapping), descriptor, true); err != nil {
 			return err
 		}
 	}
-	return store.setObjectIntegrityLocked(to, copyRef, source.NonExtensible, source.ImmutablePrototype, true)
+	return store.setObjectIntegrityLocked(to, copyRef, source.nonExtensible(), source.immutablePrototype(), true)
 }
 
 func remapValue(value Value, mapping map[Ref]Ref) Value {

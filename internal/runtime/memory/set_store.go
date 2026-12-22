@@ -28,7 +28,7 @@ func (store *Store) DerefSet(owner ownership.OwnerID, ref Ref) (Set, error) {
 	if slot.Kind != HeapSet {
 		return Set{}, typeError(ref, slot.Kind, HeapSet)
 	}
-	return cloneSet(*slot.nativeSet()), nil
+	return store.cloneSetSnapshotLocked(*slot.nativeSet()), nil
 }
 
 func (store *Store) SetAdd(owner ownership.OwnerID, ref Ref, value Value) error {
@@ -63,7 +63,7 @@ func (store *Store) setAddLocked(owner ownership.OwnerID, ref Ref, value Value, 
 	if err != nil {
 		return err
 	}
-	slot.nativeSet().Values = append(slot.nativeSet().Values, value)
+	slot.nativeSet().values = append(slot.nativeSet().values, store.packValueLocked(value))
 	return nil
 }
 
@@ -107,13 +107,14 @@ func (store *Store) SetDelete(owner ownership.OwnerID, ref Ref, value Value) (bo
 	if err != nil || index < 0 {
 		return false, err
 	}
-	stored := slot.nativeSet().Values[index]
+	stored := store.unpackValueLocked(slot.nativeSet().values[index])
 	if _, err := store.replaceValueLocked(owner, region, slot, stored, Value{}, false); err != nil {
 		return false, err
 	}
-	copy(slot.nativeSet().Values[index:], slot.nativeSet().Values[index+1:])
-	slot.nativeSet().Values[len(slot.nativeSet().Values)-1] = Value{}
-	slot.nativeSet().Values = slot.nativeSet().Values[:len(slot.nativeSet().Values)-1]
+	values := slot.nativeSet().values
+	copy(values[index:], values[index+1:])
+	values[len(values)-1] = compactUndefined
+	slot.nativeSet().values = values[:len(values)-1]
 	return true, nil
 }
 
@@ -130,8 +131,9 @@ func (store *Store) SetClear(owner ownership.OwnerID, ref Ref) error {
 	if slot.Kind != HeapSet {
 		return typeError(ref, slot.Kind, HeapSet)
 	}
-	unlinked := make([]Value, 0, len(slot.nativeSet().Values))
-	for _, value := range slot.nativeSet().Values {
+	unlinked := make([]Value, 0, len(slot.nativeSet().values))
+	for _, packed := range slot.nativeSet().values {
+		value := store.unpackValueLocked(packed)
 		if _, err := store.replaceValueLocked(owner, region, slot, value, Value{}, false); err != nil {
 			for index := len(unlinked) - 1; index >= 0; index-- {
 				_, _ = store.replaceValueLocked(owner, region, slot, Value{}, unlinked[index], true)
@@ -140,13 +142,13 @@ func (store *Store) SetClear(owner ownership.OwnerID, ref Ref) error {
 		}
 		unlinked = append(unlinked, value)
 	}
-	slot.nativeSet().Values = nil
+	slot.nativeSet().values = nil
 	return nil
 }
 
 func (store *Store) findSetValueLocked(slot *Slot, value Value) (int, error) {
-	for index, stored := range slot.nativeSet().Values {
-		equal, err := store.sameValueZeroLocked(stored, value)
+	for index, stored := range slot.nativeSet().values {
+		equal, err := store.sameValueZeroLocked(store.unpackValueLocked(stored), value)
 		if err != nil {
 			return -1, err
 		}
