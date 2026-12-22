@@ -16,11 +16,18 @@ const (
 	nativeHistoryGo
 	nativeHistoryBack
 	nativeHistoryForward
+	nativeHistoryLengthGet
+	nativeHistoryStateGet
+	nativeHistoryScrollRestorationGet
+	nativeHistoryScrollRestorationSet
 )
 
-func (realm *Realm) newHistory(context *browserruntime.TaskContext) (memory.Ref, error) {
+func (realm *Realm) newHistory(context *browserruntime.TaskContext, prototype memory.Ref) (memory.Ref, error) {
 	history, err := context.NewHeapObject()
 	if err != nil {
+		return memory.Ref{}, err
+	}
+	if err := context.SetPrototype(history, memory.RefValue(prototype)); err != nil {
 		return memory.Ref{}, err
 	}
 	methods := []struct {
@@ -39,14 +46,102 @@ func (realm *Realm) newHistory(context *browserruntime.TaskContext) (memory.Ref,
 		if methodErr != nil {
 			return memory.Ref{}, methodErr
 		}
-		if methodErr := defineData(context, history, method.name, memory.RefValue(callable), true, false, true); methodErr != nil {
+		if methodErr := defineData(context, prototype, method.name, memory.RefValue(callable), true, false, true); methodErr != nil {
 			return memory.Ref{}, methodErr
 		}
 	}
-	if err := realm.refreshHistory(context, history); err != nil {
+	lengthGetter, err := realm.newAccessorFunction(context, "get length", nativeHistoryLengthGet, 0)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	if err := defineAccessor(context, prototype, "length", memory.RefValue(lengthGetter), memory.UndefinedValue()); err != nil {
+		return memory.Ref{}, err
+	}
+	stateGetter, err := realm.newAccessorFunction(context, "get state", nativeHistoryStateGet, 0)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	if err := defineAccessor(context, prototype, "state", memory.RefValue(stateGetter), memory.UndefinedValue()); err != nil {
+		return memory.Ref{}, err
+	}
+	scrollGetter, err := realm.newAccessorFunction(context, "get scrollRestoration", nativeHistoryScrollRestorationGet, 0)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	scrollSetter, err := realm.newAccessorFunction(context, "set scrollRestoration", nativeHistoryScrollRestorationSet, 1)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	if err := defineAccessor(context, prototype, "scrollRestoration", memory.RefValue(scrollGetter), memory.RefValue(scrollSetter)); err != nil {
 		return memory.Ref{}, err
 	}
 	return history, nil
+}
+
+func (realm *Realm) historyLengthGet(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	if _, err := realm.historyReceiver(this); err != nil {
+		return memory.Value{}, err
+	}
+	host, ok := realm.host.(browser.SessionHistoryHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose session history")
+	}
+	snapshot, err := host.SessionHistorySnapshot()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	return memory.NumberValue(float64(snapshot.Length)), nil
+}
+
+func (realm *Realm) historyStateGet(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	if _, err := realm.historyReceiver(this); err != nil {
+		return memory.Value{}, err
+	}
+	host, ok := realm.host.(browser.SessionHistoryHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose session history")
+	}
+	snapshot, err := host.SessionHistorySnapshot()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	return decodeHistoryStateValue(context, snapshot.StateJSON)
+}
+
+func (realm *Realm) historyScrollRestorationGet(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	if _, err := realm.historyReceiver(this); err != nil {
+		return memory.Value{}, err
+	}
+	mode := realm.scrollRestoration
+	if mode == "" {
+		mode = "auto"
+	}
+	return newString(context, mode)
+}
+
+func (realm *Realm) historyScrollRestorationSet(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if _, err := realm.historyReceiver(this); err != nil {
+		return memory.Value{}, err
+	}
+	value, err := valueString(context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if value == "auto" || value == "manual" {
+		realm.scrollRestoration = value
+	}
+	return memory.UndefinedValue(), nil
+}
+
+func decodeHistoryStateValue(context *browserruntime.TaskContext, stateJSON string) (memory.Value, error) {
+	if stateJSON == "" {
+		stateJSON = "null"
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(stateJSON), &decoded); err != nil {
+		return memory.Value{}, fmt.Errorf("nativeengine: invalid session history state: %w", err)
+	}
+	return jsonMemoryValue(context, decoded)
 }
 
 func (realm *Realm) historyPushState(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
@@ -58,11 +153,10 @@ func (realm *Realm) historyReplaceState(context *browserruntime.TaskContext, thi
 }
 
 func (realm *Realm) updateHistoryState(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value, replace bool) (memory.Value, error) {
-	history, err := realm.historyReceiver(this)
-	if err != nil {
+	if _, err := realm.historyReceiver(this); err != nil {
 		return memory.Value{}, err
 	}
-	stateJSON, err := historyStateJSON(context, argument(arguments, 0))
+	stateJSON, err := realm.historyStateJSON(context, argument(arguments, 0))
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -78,10 +172,7 @@ func (realm *Realm) updateHistoryState(context *browserruntime.TaskContext, this
 		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose session history")
 	}
 	if _, err := host.UpdateHistoryState(stateJSON, rawURL, replace); err != nil {
-		return memory.Value{}, err
-	}
-	if err := realm.refreshHistory(context, history); err != nil {
-		return memory.Value{}, err
+		return memory.Value{}, realm.throwDOMException(context, err)
 	}
 	return memory.UndefinedValue(), nil
 }
@@ -122,35 +213,8 @@ func (realm *Realm) historyReceiver(value memory.Value) (memory.Ref, error) {
 	return value.Ref(), nil
 }
 
-func (realm *Realm) refreshHistory(context *browserruntime.TaskContext, history memory.Ref) error {
-	host, ok := realm.host.(browser.SessionHistoryHost)
-	if !ok {
-		return fmt.Errorf("nativeengine: browser host does not expose session history")
-	}
-	snapshot, err := host.SessionHistorySnapshot()
-	if err != nil {
-		return err
-	}
-	stateJSON := snapshot.StateJSON
-	if stateJSON == "" {
-		stateJSON = "null"
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(stateJSON), &decoded); err != nil {
-		return fmt.Errorf("nativeengine: invalid session history state: %w", err)
-	}
-	state, err := jsonMemoryValue(context, decoded)
-	if err != nil {
-		return err
-	}
-	if err := defineData(context, history, "length", memory.NumberValue(float64(snapshot.Length)), false, true, true); err != nil {
-		return err
-	}
-	return defineData(context, history, "state", state, false, true, true)
-}
-
-func historyStateJSON(context *browserruntime.TaskContext, value memory.Value) (string, error) {
-	converted, err := historyStateValue(context, value, make(map[memory.Ref]bool))
+func (realm *Realm) historyStateJSON(context *browserruntime.TaskContext, value memory.Value) (string, error) {
+	converted, err := realm.historyStateValue(context, value, make(map[memory.Ref]bool))
 	if err != nil {
 		return "", err
 	}
@@ -159,14 +223,18 @@ func historyStateJSON(context *browserruntime.TaskContext, value memory.Value) (
 	}
 	encoded, err := json.Marshal(converted)
 	if err != nil {
-		return "", fmt.Errorf("%w: history state: %v", browserruntime.ErrOperandType, err)
+		exc, createErr := realm.newDOMExceptionValue(context, "DataCloneError", fmt.Sprintf("history state could not be cloned: %v", err))
+		if createErr != nil {
+			return "", createErr
+		}
+		return "", browserruntime.Throw(exc)
 	}
 	return string(encoded), nil
 }
 
 type historyUndefined struct{}
 
-func historyStateValue(context *browserruntime.TaskContext, value memory.Value, active map[memory.Ref]bool) (any, error) {
+func (realm *Realm) historyStateValue(context *browserruntime.TaskContext, value memory.Value, active map[memory.Ref]bool) (any, error) {
 	switch value.Kind() {
 	case memory.ValueUndefined:
 		return historyUndefined{}, nil
@@ -181,11 +249,19 @@ func historyStateValue(context *browserruntime.TaskContext, value memory.Value, 
 		return value.Number(), nil
 	case memory.ValueReference:
 	default:
-		return nil, fmt.Errorf("%w: unsupported history state value", browserruntime.ErrOperandType)
+		exc, createErr := realm.newDOMExceptionValue(context, "DataCloneError", "unsupported history state value")
+		if createErr != nil {
+			return nil, createErr
+		}
+		return nil, browserruntime.Throw(exc)
 	}
 	ref := value.Ref()
 	if active[ref] {
-		return nil, fmt.Errorf("%w: cyclic history state", browserruntime.ErrOperandType)
+		exc, createErr := realm.newDOMExceptionValue(context, "DataCloneError", "cyclic history state cannot be cloned")
+		if createErr != nil {
+			return nil, createErr
+		}
+		return nil, browserruntime.Throw(exc)
 	}
 	kind, err := context.HeapKind(ref)
 	if err != nil {
@@ -203,7 +279,7 @@ func historyStateValue(context *browserruntime.TaskContext, value memory.Value, 
 		}
 		result := make([]any, array.Length)
 		for _, element := range array.Elements {
-			item, itemErr := historyStateValue(context, element.Value, active)
+			item, itemErr := realm.historyStateValue(context, element.Value, active)
 			if itemErr != nil {
 				return nil, itemErr
 			}
@@ -228,7 +304,7 @@ func historyStateValue(context *browserruntime.TaskContext, value memory.Value, 
 			if nameErr != nil {
 				continue
 			}
-			item, itemErr := historyStateValue(context, property.Value(), active)
+			item, itemErr := realm.historyStateValue(context, property.Value(), active)
 			if itemErr != nil {
 				return nil, itemErr
 			}
@@ -238,6 +314,10 @@ func historyStateValue(context *browserruntime.TaskContext, value memory.Value, 
 		}
 		return result, nil
 	default:
-		return nil, fmt.Errorf("%w: history state contains non-cloneable value", browserruntime.ErrOperandType)
+		exc, createErr := realm.newDOMExceptionValue(context, "DataCloneError", "history state contains non-cloneable value")
+		if createErr != nil {
+			return nil, createErr
+		}
+		return nil, browserruntime.Throw(exc)
 	}
 }

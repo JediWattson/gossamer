@@ -82,6 +82,7 @@ type Realm struct {
 
 	persistent                   *browserruntime.Intrinsics
 	persistentRegion             memory.RegionID
+	promotedRegions              []memory.RegionID
 	persistentWrapperCache       memory.Ref
 	persistentFacadeCache        memory.Ref
 	persistentCollectionCache    memory.Ref
@@ -104,6 +105,9 @@ type Realm struct {
 	nextMutationObserver         uint64
 	resizeObservers              map[uint64]*resizeObserverState
 	nextResizeObserver           uint64
+	intersectionObservers        map[uint64]*intersectionObserverState
+	nextIntersectionObserver     uint64
+	scrollRestoration            string
 	canvas2DStates               map[browser.NodeHandle]*canvas2DState
 	mediaStates                  map[browser.NodeHandle]*mediaElementState
 	collectedWrappers            []browser.NodeHandle
@@ -167,6 +171,8 @@ func (engine *Engine) NewRealm() (browser.JSRealm, error) {
 		animationCallbacks:           make(map[browser.AnimationFrameID]browser.ValueHandle),
 		mutationObservers:            make(map[uint64]*mutationObserverState),
 		resizeObservers:              make(map[uint64]*resizeObserverState),
+		intersectionObservers:        make(map[uint64]*intersectionObserverState),
+		scrollRestoration:            "auto",
 		listeners:                    make(map[eventListenerKey][]eventListener),
 		listenerTargets:              make(map[eventTargetID]uint64),
 		modules:                      make(map[string]*nativeModule),
@@ -398,6 +404,9 @@ func (realm *Realm) deliverObserversLocked(scope *browserruntime.TaskContext) er
 	if err := realm.deliverResizeObserversLocked(scope); err != nil {
 		return fmt.Errorf("ResizeObserver delivery: %w", err)
 	}
+	if err := realm.deliverIntersectionObserversLocked(scope); err != nil {
+		return fmt.Errorf("IntersectionObserver delivery: %w", err)
+	}
 	return nil
 }
 
@@ -525,8 +534,13 @@ func (realm *Realm) Close() error {
 	profile := realm.profileLocked()
 	runtimeRealm := realm.runtime
 	activeTask := realm.activeTask
+	regionsToDestroy := realm.ownedRegionsLocked()
+	if realm.persistentRegion != 0 && realm.activeRegion != 0 && realm.activeRegion != realm.persistentRegion {
+		regionsToDestroy = append(regionsToDestroy, realm.activeRegion)
+	}
 	realm.persistent = nil
 	realm.persistentRegion = 0
+	realm.promotedRegions = nil
 	realm.persistentWrapperCache = memory.Ref{}
 	realm.persistentFacadeCache = memory.Ref{}
 	realm.persistentCollectionCache = memory.Ref{}
@@ -541,6 +555,7 @@ func (realm *Realm) Close() error {
 	realm.animationCallbacks = nil
 	realm.mutationObservers = nil
 	realm.resizeObservers = nil
+	realm.intersectionObservers = nil
 	realm.collectedWrappers = nil
 	realm.listeners = nil
 	realm.listenerTargets = nil
@@ -554,13 +569,32 @@ func (realm *Realm) Close() error {
 		realm.interpreter.DiscardJobs(activeTask)
 	}
 	var result error
-	if runtimeRealm != nil {
-		result = runtimeRealm.Store().ReleaseOwner(runtimeRealm.Owner())
+	if runtimeRealm != nil && len(regionsToDestroy) != 0 {
+		result = runtimeRealm.Store().DestroyRegions(runtimeRealm.Owner(), regionsToDestroy...)
 	}
 	if realm.engine != nil {
 		realm.engine.forget(realm, profile)
 	}
 	return result
+}
+
+func (realm *Realm) BFCacheEligible() bool {
+	if realm == nil {
+		return false
+	}
+	realm.mutex.Lock()
+	defer realm.mutex.Unlock()
+	if realm.closed {
+		return false
+	}
+	for key, listeners := range realm.listeners {
+		if (key.Type == "beforeunload" || key.Type == "unload") && len(listeners) != 0 {
+			return false
+		}
+	}
+	return len(realm.timerCallbacks) == 0 &&
+		len(realm.intervalCallbacks) == 0 &&
+		len(realm.animationCallbacks) == 0
 }
 
 func (realm *Realm) beginTaskLocked(task *browserruntime.TaskContext) (*browserruntime.TaskContext, error) {
@@ -630,8 +664,12 @@ func (realm *Realm) persistLocked(task *browserruntime.TaskContext) (result erro
 	if realm.persistentRegion != 0 {
 		realm.persistent = realm.active
 		activeRegion := realm.activeRegion
-		if _, err := realm.runtime.Store().PromoteEscapes(realm.runtime.Owner(), activeRegion); err != nil {
+		promotedRegion, _, err := realm.runtime.Store().PromoteEscapesRegion(realm.runtime.Owner(), activeRegion)
+		if err != nil {
 			return fmt.Errorf("nativeengine: promote task scratch region R%d escapes: %w", activeRegion, err)
+		}
+		if promotedRegion != 0 {
+			realm.promotedRegions = append(realm.promotedRegions, promotedRegion)
 		}
 		if err := realm.releaseActiveScratchLocked(); err != nil {
 			return fmt.Errorf("nativeengine: release task scratch region R%d: %w", activeRegion, err)
@@ -693,6 +731,15 @@ func (realm *Realm) persistLocked(task *browserruntime.TaskContext) (result erro
 	realm.persistentObserverCache = newObserverCache
 	realm.persistentModuleCache = newModuleCache
 	return nil
+}
+
+func (realm *Realm) ownedRegionsLocked() []memory.RegionID {
+	regions := make([]memory.RegionID, 0, 1+len(realm.promotedRegions))
+	if realm.persistentRegion != 0 {
+		regions = append(regions, realm.persistentRegion)
+	}
+	regions = append(regions, realm.promotedRegions...)
+	return regions
 }
 
 func (realm *Realm) activeScopeLocked(task *browserruntime.TaskContext) (*browserruntime.TaskContext, error) {
@@ -759,3 +806,4 @@ func evaluationError(url string, err error) error {
 var _ browser.Engine = (*Engine)(nil)
 var _ browser.JSRealm = (*Realm)(nil)
 var _ browser.JSModuleRealm = (*Realm)(nil)
+var _ browser.JSBackForwardCacheRealm = (*Realm)(nil)

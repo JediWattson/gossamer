@@ -359,8 +359,9 @@ pointer.
 The Graphite shell is composited in Go around that frame. Its chrome consumes
 or translates native events before document hit testing, and its telemetry rail
 reads the same Realm profile used by the ownership gates. Graphite selects
-either engine with `--engine=strand|v8`; stock V8 remains the default
-compatibility/reference path. Switching engines does not move DOM or GUI
+either engine with `--engine=strand|v8`; Strand is the default, while stock V8
+remains available via `--engine=v8` in `-tags=v8` builds as a compatibility/reference
+path. Switching engines does not move DOM or GUI
 ownership out of Go.
 Browser input currently covers click, pointer, keyboard, input, focus, and
 change event families. Profiling covers heap totals, sampled allocations,

@@ -883,7 +883,7 @@ func (input *parser) parseFunctionTailMode(async, generator bool) ([]*ast.Identi
 				}
 			}
 			defaults = append(defaults, defaultValue)
-			if !input.match(lexer.Comma) {
+			if !input.match(lexer.Comma) || input.check(lexer.RightParen) {
 				break
 			}
 		}
@@ -1742,7 +1742,7 @@ func (input *parser) parseArrowFunction() (ast.Expression, error) {
 					}
 				}
 				defaults = append(defaults, defaultValue)
-				if !input.match(lexer.Comma) {
+				if !input.match(lexer.Comma) || input.check(lexer.RightParen) {
 					break
 				}
 			}
@@ -1811,7 +1811,7 @@ func (input *parser) parseArgumentsAfterOpen() ([]ast.Expression, lexer.Span, er
 				return nil, lexer.Span{}, err
 			}
 			arguments = append(arguments, argument)
-			if !input.match(lexer.Comma) {
+			if !input.match(lexer.Comma) || input.check(lexer.RightParen) {
 				break
 			}
 		}

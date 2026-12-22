@@ -130,6 +130,7 @@ const (
 	nativeWindowDevicePixelRatio
 	nativeWindowScrollX
 	nativeWindowScrollY
+	nativeDOMRectConstructor
 	nativeDOMRectToJSON
 	nativeDOMInterfaceConstructor
 	nativeDocumentImportNode
@@ -225,6 +226,7 @@ const (
 	hostClassSelectOptions
 	hostClassLocation
 	hostClassResizeObserver
+	hostClassIntersectionObserver
 	hostClassCanvas2D
 )
 
@@ -622,6 +624,7 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeWindowDevicePixelRatio, realm.windowGeometryValue("devicePixelRatio")},
 		{nativeWindowScrollX, realm.windowGeometryValue("scrollX")},
 		{nativeWindowScrollY, realm.windowGeometryValue("scrollY")},
+		{nativeDOMRectConstructor, realm.domRectConstructor},
 		{nativeDOMRectToJSON, realm.domRectToJSON},
 		{nativeDOMInterfaceConstructor, realm.domInterfaceConstructor},
 		{nativeDocumentImportNode, realm.documentImportNode},
@@ -664,6 +667,7 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeResizeObserverObserve, realm.resizeObserverObserve},
 		{nativeResizeObserverUnobserve, realm.resizeObserverUnobserve},
 		{nativeResizeObserverDisconnect, realm.resizeObserverDisconnect},
+		{nativeResizeObserverTakeRecords, realm.resizeObserverTakeRecords},
 		{nativeIntersectionObserverConstructor, realm.intersectionObserverConstructor},
 		{nativeIntersectionObserverObserve, realm.intersectionObserverObserve},
 		{nativeIntersectionObserverUnobserve, realm.intersectionObserverUnobserve},
@@ -796,6 +800,10 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeHistoryGo, realm.historyGo},
 		{nativeHistoryBack, realm.historyBack},
 		{nativeHistoryForward, realm.historyForward},
+		{nativeHistoryLengthGet, realm.historyLengthGet},
+		{nativeHistoryStateGet, realm.historyStateGet},
+		{nativeHistoryScrollRestorationGet, realm.historyScrollRestorationGet},
+		{nativeHistoryScrollRestorationSet, realm.historyScrollRestorationSet},
 		{nativeLocationAssign, realm.locationAssign},
 		{nativeLocationReplace, realm.locationReplace},
 		{nativeLocationReload, realm.locationReload},
@@ -1017,12 +1025,39 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		&bindings.datasetPrototype,
 		&bindings.stylePrototype,
 		&bindings.computedStylePrototype,
-		&bindings.domRectPrototype,
 	} {
 		*destination, err = context.NewHeapObject()
 		if err != nil {
 			return err
 		}
+	}
+	domRectName, err := newString(context, "DOMRect")
+	if err != nil {
+		return err
+	}
+	domRectConstructor, err := context.NewNativeConstructor(domRectName, memory.RefValue(realm.active.Global), 4, nativeDOMRectConstructor)
+	if err != nil {
+		return err
+	}
+	bindings.domRectPrototype, err = constructorPrototype(context, domRectConstructor, "DOMRect")
+	if err != nil {
+		return err
+	}
+	historyConstructor, err := realm.newDOMInterfaceConstructor(context, "History", realm.active.ObjectPrototype)
+	if err != nil {
+		return err
+	}
+	historyPrototype, err := constructorPrototype(context, historyConstructor, "History")
+	if err != nil {
+		return err
+	}
+	locationConstructor, err := realm.newDOMInterfaceConstructor(context, "Location", realm.active.ObjectPrototype)
+	if err != nil {
+		return err
+	}
+	locationPrototype, err := constructorPrototype(context, locationConstructor, "Location")
+	if err != nil {
+		return err
 	}
 	domInterfaces, err := realm.newDOMInterfaces(context, bindings)
 	if err != nil {
@@ -1209,7 +1244,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err := installECMAScriptWindowAliases(context, realm.active.Global, bindings.window); err != nil {
 		return err
 	}
-	bindings.location, err = realm.newLocation(context, metadata.Root.Document)
+	bindings.location, err = realm.newLocation(context, metadata.Root.Document, locationPrototype)
 	if err != nil {
 		return err
 	}
@@ -1328,7 +1363,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err != nil {
 		return err
 	}
-	bindings.history, err = realm.newHistory(context)
+	bindings.history, err = realm.newHistory(context, historyPrototype)
 	if err != nil {
 		return err
 	}
@@ -1413,6 +1448,9 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"getSelection", memory.RefValue(getSelection)},
 		{"Range", memory.RefValue(rangeConstructor)},
 		{"Selection", memory.RefValue(selectionConstructor)},
+		{"DOMRect", memory.RefValue(domRectConstructor)},
+		{"History", memory.RefValue(historyConstructor)},
+		{"Location", memory.RefValue(locationConstructor)},
 		{"CanvasRenderingContext2D", memory.RefValue(bindings.canvas2DConstructor)},
 		{"ImageData", memory.RefValue(bindings.imageDataConstructor)},
 	}
@@ -1585,6 +1623,9 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"btoa", btoa, true},
 		{"Range", rangeConstructor, true},
 		{"Selection", selectionConstructor, true},
+		{"DOMRect", domRectConstructor, true},
+		{"History", historyConstructor, true},
+		{"Location", locationConstructor, true},
 	}
 	for _, spec := range typedArraySpecs {
 		globalBindings = append(globalBindings, struct {
@@ -1708,6 +1749,7 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.resizeObserverPrototype, "observe", 1, nativeResizeObserverObserve},
 		{realm.bindings.resizeObserverPrototype, "unobserve", 1, nativeResizeObserverUnobserve},
 		{realm.bindings.resizeObserverPrototype, "disconnect", 0, nativeResizeObserverDisconnect},
+		{realm.bindings.resizeObserverPrototype, "takeRecords", 0, nativeResizeObserverTakeRecords},
 		{realm.bindings.intersectionObserverPrototype, "observe", 1, nativeIntersectionObserverObserve},
 		{realm.bindings.intersectionObserverPrototype, "unobserve", 1, nativeIntersectionObserverUnobserve},
 		{realm.bindings.intersectionObserverPrototype, "disconnect", 0, nativeIntersectionObserverDisconnect},

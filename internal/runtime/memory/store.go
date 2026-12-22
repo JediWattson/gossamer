@@ -648,20 +648,27 @@ func (store *Store) forgetPromotionsToDestinationLocked(destination Ref) {
 // during a task so mutable identity remains canonical; this ordered checkpoint
 // rewrites the sparse incoming region frontier before bulk release.
 func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (uint64, error) {
+	_, count, err := store.PromoteEscapesRegion(owner, regionID)
+	return count, err
+}
+
+// PromoteEscapesRegion behaves like PromoteEscapes and also returns the newly
+// allocated promotion RegionID when at least one escaping reference was copied.
+func (store *Store) PromoteEscapesRegion(owner ownership.OwnerID, regionID RegionID) (RegionID, uint64, error) {
 	if store == nil {
-		return 0, fmt.Errorf("memory: nil store")
+		return 0, 0, fmt.Errorf("memory: nil store")
 	}
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 	short := store.regions[regionID]
 	if short == nil {
 		if store.assignedRegionIDLocked(regionID) {
-			return 0, fmt.Errorf("%w: R%d", ErrRegionDestroyed, regionID)
+			return 0, 0, fmt.Errorf("%w: R%d", ErrRegionDestroyed, regionID)
 		}
-		return 0, fmt.Errorf("%w: R%d", ErrUnknownRegion, regionID)
+		return 0, 0, fmt.Errorf("%w: R%d", ErrUnknownRegion, regionID)
 	}
 	if short.State != RegionPrivate || short.Owner != owner {
-		return 0, store.accessError(short, owner)
+		return 0, 0, store.accessError(short, owner)
 	}
 
 	sourceSet := make(map[RegionID]struct{})
@@ -689,7 +696,7 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 				}
 				targetRegion, _, err := store.slotLocked(value.Ref())
 				if err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 				if targetRegion.State != RegionPrivate || targetRegion.Owner != owner || targetRegion.Lifetime >= sourceRegion.Lifetime {
 					continue
@@ -703,12 +710,13 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 	}
 	roots = uniqueRefs(roots)
 	if len(roots) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	promoted, err := store.copyShorterGraphLocked(owner, destinationLifetime, roots)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
+	promotedRegion := promoted[0].Region
 	replacements := make(map[Ref]Ref, len(roots))
 	for index, root := range roots {
 		replacements[root] = promoted[index]
@@ -739,10 +747,10 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 				}
 				targetRegion, targetSlot, err := store.slotLocked(value.Ref())
 				if err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 				if err := store.unlinkLocked(sourceRegion.ID, targetRegion.ID, targetSlot); err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 			}
 			store.rewriteSlotReferences(sourceSlot, replacements)
@@ -753,10 +761,10 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 				}
 				targetRegion, targetSlot, err := store.slotLocked(value.Ref())
 				if err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 				if err := store.linkLocked(sourceRegion.ID, targetRegion.ID, targetSlot); err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 			}
 		}
@@ -764,10 +772,10 @@ func (store *Store) PromoteEscapes(owner ownership.OwnerID, regionID RegionID) (
 	for sourceID := range store.barrier.incoming[regionID] {
 		source := store.regions[sourceID]
 		if source != nil && source.Lifetime > short.Lifetime {
-			return 0, fmt.Errorf("%w: R%d still references task-lifetime R%d after promotion", ErrInvariantViolation, sourceID, regionID)
+			return 0, 0, fmt.Errorf("%w: R%d still references task-lifetime R%d after promotion", ErrInvariantViolation, sourceID, regionID)
 		}
 	}
-	return uint64(len(roots)), nil
+	return promotedRegion, uint64(len(roots)), nil
 }
 
 func (store *Store) Free(owner ownership.OwnerID, ref Ref) error {
@@ -885,6 +893,39 @@ func (store *Store) DestroyRegion(owner ownership.OwnerID, regionID RegionID) er
 		return store.accessError(region, owner)
 	}
 	return store.destroyRegionsLocked(map[RegionID]struct{}{regionID: {}})
+}
+
+// DestroyRegions atomically destroys a closed set of private regions owned by
+// owner. Every live region must belong to owner and no region outside the set
+// may still hold an incoming reference into it. Regions already reclaimed by an
+// earlier collection are skipped.
+func (store *Store) DestroyRegions(owner ownership.OwnerID, regionIDs ...RegionID) error {
+	if store == nil {
+		return fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	ids := make(map[RegionID]struct{}, len(regionIDs))
+	for _, id := range regionIDs {
+		if id == 0 {
+			continue
+		}
+		region := store.regions[id]
+		if region == nil {
+			if store.assignedRegionIDLocked(id) {
+				continue
+			}
+			return fmt.Errorf("%w: R%d", ErrUnknownRegion, id)
+		}
+		if region.State != RegionPrivate || region.Owner != owner {
+			return store.accessError(region, owner)
+		}
+		ids[id] = struct{}{}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return store.destroyRegionsLocked(ids)
 }
 
 // ReleaseOwner performs the task/queue/realm bulk-release boundary. It first

@@ -3,7 +3,10 @@ package nativeengine
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/JediWattson/gossamer/internal/browser"
 	"github.com/JediWattson/gossamer/internal/dom"
@@ -25,6 +28,7 @@ const (
 	nativeResizeObserverObserve
 	nativeResizeObserverUnobserve
 	nativeResizeObserverDisconnect
+	nativeResizeObserverTakeRecords
 )
 
 const mutationObserverCallbackProperty = "\x00gossamer.mutation-observer.callback"
@@ -56,6 +60,22 @@ type resizeObserverState struct {
 	ID           uint64
 	Callback     browser.ValueHandle
 	Observations []resizeObservation
+}
+
+type intersectionObservation struct {
+	Target          browser.NodeHandle
+	IsIntersecting  bool
+	ThresholdBucket int
+	Delivered       bool
+}
+
+type intersectionObserverState struct {
+	ID           uint64
+	Callback     browser.ValueHandle
+	Root         browser.NodeHandle
+	RootMargin   [4]float64
+	Thresholds   []float64
+	Observations []intersectionObservation
 }
 
 func (realm *Realm) newMutationObserverConstructor(context *browserruntime.TaskContext) (memory.Ref, memory.Ref, error) {
@@ -432,10 +452,60 @@ func resizeObserverSizeArray(context *browserruntime.TaskContext, width, height 
 	return memory.RefValue(array), nil
 }
 
-// IntersectionObserver is deliberately deterministic in Strand today: it
-// owns its callback and validates observed DOM nodes, but does not synthesize
-// geometry changes. That is enough for applications to install visibility
-// sentinels without inventing a viewport event stream the host cannot prove.
+func (realm *Realm) resizeObserverTakeRecords(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	if _, err := realm.resizeObserverState(context, this); err != nil {
+		return memory.Value{}, err
+	}
+	records, err := context.NewArray(0)
+	return memory.RefValue(records), err
+}
+
+func intersectionObserverCacheKey(context *browserruntime.TaskContext, id uint64) (memory.Value, error) {
+	return newString(context, "io:"+strconv.FormatUint(id, 10))
+}
+
+func parseIntersectionRootMargin(raw string) ([4]float64, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return [4]float64{}, "0px 0px 0px 0px", nil
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) < 1 || len(fields) > 4 {
+		return [4]float64{}, "", fmt.Errorf("invalid IntersectionObserver rootMargin %q", raw)
+	}
+	values := make([]float64, len(fields))
+	tokens := make([]string, len(fields))
+	for i, f := range fields {
+		if strings.HasSuffix(f, "px") {
+			num, err := strconv.ParseFloat(strings.TrimSuffix(f, "px"), 64)
+			if err != nil || math.IsNaN(num) || math.IsInf(num, 0) {
+				return [4]float64{}, "", fmt.Errorf("invalid IntersectionObserver rootMargin %q", raw)
+			}
+			values[i] = num
+			tokens[i] = strconv.FormatFloat(num, 'f', -1, 64) + "px"
+		} else {
+			return [4]float64{}, "", fmt.Errorf("invalid IntersectionObserver rootMargin %q", raw)
+		}
+	}
+	var margins [4]float64
+	var outTokens [4]string
+	switch len(values) {
+	case 1:
+		margins = [4]float64{values[0], values[0], values[0], values[0]}
+		outTokens = [4]string{tokens[0], tokens[0], tokens[0], tokens[0]}
+	case 2:
+		margins = [4]float64{values[0], values[1], values[0], values[1]}
+		outTokens = [4]string{tokens[0], tokens[1], tokens[0], tokens[1]}
+	case 3:
+		margins = [4]float64{values[0], values[1], values[2], values[1]}
+		outTokens = [4]string{tokens[0], tokens[1], tokens[2], tokens[1]}
+	case 4:
+		margins = [4]float64{values[0], values[1], values[2], values[3]}
+		outTokens = [4]string{tokens[0], tokens[1], tokens[2], tokens[3]}
+	}
+	return margins, strings.Join(outTokens[:], " "), nil
+}
+
 func (realm *Realm) intersectionObserverConstructor(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
 	if !this.IsRef() {
 		return memory.Value{}, fmt.Errorf("%w: IntersectionObserver requires new", browserruntime.ErrOperandType)
@@ -444,33 +514,485 @@ func (realm *Realm) intersectionObserverConstructor(context *browserruntime.Task
 	if err := requireFunction(context, callback); err != nil {
 		return memory.Value{}, err
 	}
+	if _, ok := realm.host.(browser.DOMGeometryHost); !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose geometry")
+	}
+	rootValue := memory.NullValue()
+	var rootHandle browser.NodeHandle
+	rootMarginRaw := ""
+	thresholds := []float64{0}
+	options := argument(arguments, 1)
+	if options.IsRef() {
+		if rootProp, found, err := ownProperty(context, options.Ref(), "root"); err != nil {
+			return memory.Value{}, err
+		} else if found && rootProp.Kind() != memory.ValueUndefined && rootProp.Kind() != memory.ValueNull {
+			handle, unwrapErr := realm.unwrapNode(context, rootProp)
+			if unwrapErr != nil {
+				return memory.Value{}, unwrapErr
+			}
+			rootHandle = handle
+			rootValue = rootProp
+		}
+		if marginProp, found, err := ownProperty(context, options.Ref(), "rootMargin"); err != nil {
+			return memory.Value{}, err
+		} else if found && marginProp.Kind() != memory.ValueUndefined {
+			rootMarginRaw, err = valueString(context, marginProp)
+			if err != nil {
+				return memory.Value{}, err
+			}
+		}
+		if thresholdProp, found, err := ownProperty(context, options.Ref(), "threshold"); err != nil {
+			return memory.Value{}, err
+		} else if found && thresholdProp.Kind() != memory.ValueUndefined {
+			parsed, parseErr := parseIntersectionThresholds(context, thresholdProp)
+			if parseErr != nil {
+				return memory.Value{}, parseErr
+			}
+			thresholds = parsed
+		}
+	}
+	margins, normalizedMargin, err := parseIntersectionRootMargin(rootMarginRaw)
+	if err != nil {
+		exc, createErr := realm.newDOMExceptionValue(context, "SyntaxError", err.Error())
+		if createErr != nil {
+			return memory.Value{}, createErr
+		}
+		return memory.Value{}, browserruntime.Throw(exc)
+	}
+	handle, err := realm.retainCallbackLocked(context, callback)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	realm.nextIntersectionObserver++
+	if realm.nextIntersectionObserver == 0 || realm.nextIntersectionObserver > maxExactInteger {
+		return memory.Value{}, fmt.Errorf("nativeengine: IntersectionObserver identity exhausted")
+	}
+	id := realm.nextIntersectionObserver
+	metadata, err := realm.documentMetadata()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	record, err := context.NewHostObject(memory.HostObject{
+		Class: hostClassIntersectionObserver, Scope: uint64(metadata.Root.Document), Identity: id,
+	})
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if err := defineData(context, this.Ref(), hostRecordProperty, memory.RefValue(record), false, false, false); err != nil {
+		return memory.Value{}, err
+	}
 	if err := defineData(context, this.Ref(), intersectionObserverCallbackProperty, callback, false, false, false); err != nil {
 		return memory.Value{}, err
 	}
-	return memory.UndefinedValue(), nil
-}
-
-func (realm *Realm) intersectionObserverObserve(context *browserruntime.TaskContext, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
-	if _, err := realm.unwrapNode(context, argument(arguments, 0)); err != nil {
+	targets, err := context.NewArray(0)
+	if err != nil {
 		return memory.Value{}, err
+	}
+	if err := defineData(context, this.Ref(), observerTargetsProperty, memory.RefValue(targets), false, false, false); err != nil {
+		return memory.Value{}, err
+	}
+	marginVal, err := newString(context, normalizedMargin)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	thresholdArray, err := context.NewArray(uint32(len(thresholds)))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	for i, t := range thresholds {
+		if err := context.SetArrayElement(thresholdArray, uint32(i), memory.NumberValue(t)); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	if err := defineData(context, this.Ref(), "root", rootValue, false, true, true); err != nil {
+		return memory.Value{}, err
+	}
+	if err := defineData(context, this.Ref(), "rootMargin", marginVal, false, true, true); err != nil {
+		return memory.Value{}, err
+	}
+	if err := defineData(context, this.Ref(), "thresholds", memory.RefValue(thresholdArray), false, true, true); err != nil {
+		return memory.Value{}, err
+	}
+	cacheKey, err := intersectionObserverCacheKey(context, id)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if err := context.MapSet(realm.bindings.observerCache, cacheKey, this); err != nil {
+		return memory.Value{}, err
+	}
+	realm.intersectionObservers[id] = &intersectionObserverState{
+		ID:         id,
+		Callback:   handle,
+		Root:       rootHandle,
+		RootMargin: margins,
+		Thresholds: thresholds,
 	}
 	return memory.UndefinedValue(), nil
 }
 
-func (realm *Realm) intersectionObserverUnobserve(context *browserruntime.TaskContext, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
-	if _, err := realm.unwrapNode(context, argument(arguments, 0)); err != nil {
+func parseIntersectionThresholds(context *browserruntime.TaskContext, value memory.Value) ([]float64, error) {
+	if value.Kind() == memory.ValueNumber {
+		t := value.Number()
+		if math.IsNaN(t) || t < 0 || t > 1 {
+			return nil, fmt.Errorf("%w: IntersectionObserver threshold out of range", memory.ErrInvalidIndex)
+		}
+		return []float64{t}, nil
+	}
+	if value.IsRef() {
+		kind, err := context.HeapKind(value.Ref())
+		if err != nil {
+			return nil, err
+		}
+		if kind == memory.HeapArray {
+			length, err := context.ArrayLength(value.Ref())
+			if err != nil {
+				return nil, err
+			}
+			if length == 0 {
+				return []float64{0}, nil
+			}
+			thresholds := make([]float64, 0, length)
+			for i := uint32(0); i < length; i++ {
+				elem, found, err := context.ArrayElement(value.Ref(), i)
+				if err != nil {
+					return nil, err
+				}
+				if !found || elem.Kind() != memory.ValueNumber {
+					return nil, fmt.Errorf("%w: IntersectionObserver threshold must be a number", memory.ErrInvalidIndex)
+				}
+				t := elem.Number()
+				if math.IsNaN(t) || t < 0 || t > 1 {
+					return nil, fmt.Errorf("%w: IntersectionObserver threshold out of range", memory.ErrInvalidIndex)
+				}
+				thresholds = append(thresholds, t)
+			}
+			sort.Float64s(thresholds)
+			return thresholds, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: IntersectionObserver threshold must be a number or array", browserruntime.ErrOperandType)
+}
+
+func (realm *Realm) intersectionObserverState(context *browserruntime.TaskContext, this memory.Value) (*intersectionObserverState, error) {
+	if !this.IsRef() {
+		return nil, fmt.Errorf("%w: invalid IntersectionObserver receiver", browserruntime.ErrOperandType)
+	}
+	name, err := context.NewString(hostRecordProperty)
+	if err != nil {
+		return nil, err
+	}
+	value, found, err := context.GetOwnProperty(this.Ref(), name)
+	if err != nil || !found || !value.IsRef() {
+		return nil, fmt.Errorf("%w: invalid IntersectionObserver receiver", browserruntime.ErrOperandType)
+	}
+	record, err := context.DerefHostObject(value.Ref())
+	if err != nil || record.Class != hostClassIntersectionObserver {
+		return nil, fmt.Errorf("%w: invalid IntersectionObserver receiver", browserruntime.ErrOperandType)
+	}
+	state := realm.intersectionObservers[record.Identity]
+	if state == nil {
+		return nil, fmt.Errorf("nativeengine: unknown IntersectionObserver %d", record.Identity)
+	}
+	return state, nil
+}
+
+func (realm *Realm) intersectionObserverObserve(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	state, err := realm.intersectionObserverState(context, this)
+	if err != nil {
 		return memory.Value{}, err
+	}
+	target, err := realm.unwrapNode(context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	for _, observation := range state.Observations {
+		if observation.Target == target {
+			return memory.UndefinedValue(), nil
+		}
+	}
+	lifetime, err := realm.observerLifetime()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if err := lifetime.RetainNodeObserverTarget(target); err != nil {
+		return memory.Value{}, err
+	}
+	targets, err := observerTargets(context, this)
+	if err != nil {
+		_ = lifetime.ReleaseNodeObserverTarget(target)
+		return memory.Value{}, err
+	}
+	targetValue, err := realm.wrappedNodeValue(context, target)
+	if err != nil {
+		_ = lifetime.ReleaseNodeObserverTarget(target)
+		return memory.Value{}, err
+	}
+	if err := context.SetArrayElement(targets, uint32(len(state.Observations)), targetValue); err != nil {
+		_ = lifetime.ReleaseNodeObserverTarget(target)
+		return memory.Value{}, err
+	}
+	state.Observations = append(state.Observations, intersectionObservation{Target: target, ThresholdBucket: -1})
+	return memory.UndefinedValue(), nil
+}
+
+func (realm *Realm) intersectionObserverUnobserve(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	state, err := realm.intersectionObserverState(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	target, err := realm.unwrapNode(context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	targets, err := observerTargets(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	for index, observation := range state.Observations {
+		if observation.Target != target {
+			continue
+		}
+		for shifted := index; shifted+1 < len(state.Observations); shifted++ {
+			value, found, err := context.ArrayElement(targets, uint32(shifted+1))
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if !found {
+				return memory.Value{}, fmt.Errorf("nativeengine: IntersectionObserver %d lost target %d", state.ID, shifted+1)
+			}
+			if err := context.SetArrayElement(targets, uint32(shifted), value); err != nil {
+				return memory.Value{}, err
+			}
+		}
+		if err := context.SetArrayLength(targets, uint32(len(state.Observations)-1)); err != nil {
+			return memory.Value{}, err
+		}
+		copy(state.Observations[index:], state.Observations[index+1:])
+		state.Observations[len(state.Observations)-1] = intersectionObservation{}
+		state.Observations = state.Observations[:len(state.Observations)-1]
+		lifetime, err := realm.observerLifetime()
+		if err != nil {
+			return memory.Value{}, err
+		}
+		return memory.UndefinedValue(), lifetime.ReleaseNodeObserverTarget(target)
 	}
 	return memory.UndefinedValue(), nil
 }
 
-func (realm *Realm) intersectionObserverDisconnect(_ *browserruntime.TaskContext, _ memory.Value, _ []memory.Value) (memory.Value, error) {
-	return memory.UndefinedValue(), nil
+func (realm *Realm) intersectionObserverDisconnect(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	state, err := realm.intersectionObserverState(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	targets, err := observerTargets(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if err := context.SetArrayLength(targets, 0); err != nil {
+		return memory.Value{}, err
+	}
+	observations := append([]intersectionObservation(nil), state.Observations...)
+	clear(state.Observations)
+	state.Observations = nil
+	if len(observations) == 0 {
+		return memory.UndefinedValue(), nil
+	}
+	lifetime, err := realm.observerLifetime()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	var releaseErr error
+	for _, observation := range observations {
+		releaseErr = errors.Join(releaseErr, lifetime.ReleaseNodeObserverTarget(observation.Target))
+	}
+	return memory.UndefinedValue(), releaseErr
 }
 
-func (realm *Realm) intersectionObserverTakeRecords(context *browserruntime.TaskContext, _ memory.Value, _ []memory.Value) (memory.Value, error) {
+func (realm *Realm) intersectionObserverTakeRecords(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	if _, err := realm.intersectionObserverState(context, this); err != nil {
+		return memory.Value{}, err
+	}
 	records, err := context.NewArray(0)
 	return memory.RefValue(records), err
+}
+
+func intersectionBucket(isIntersecting bool, ratio float64, thresholds []float64) int {
+	if !isIntersecting {
+		return -1
+	}
+	bucket := 0
+	for index, threshold := range thresholds {
+		if ratio >= threshold {
+			bucket = index + 1
+		}
+	}
+	return bucket
+}
+
+func (realm *Realm) deliverIntersectionObserversLocked(context *browserruntime.TaskContext) error {
+	if len(realm.intersectionObservers) == 0 {
+		return nil
+	}
+	host, ok := realm.host.(browser.DOMGeometryHost)
+	if !ok {
+		return fmt.Errorf("nativeengine: browser host does not expose geometry")
+	}
+	ids := make([]uint64, 0, len(realm.intersectionObservers))
+	for id := range realm.intersectionObservers {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(left, right int) bool { return ids[left] < ids[right] })
+	for cycle := 0; cycle < 100; cycle++ {
+		delivered := false
+		for _, id := range ids {
+			state := realm.intersectionObservers[id]
+			if state == nil || len(state.Observations) == 0 {
+				continue
+			}
+			var rootRect browser.DOMRect
+			if state.Root.Node != dom.InvalidNodeID {
+				rootGeom, err := host.ElementGeometry(state.Root)
+				if err != nil {
+					return fmt.Errorf("intersection observer %d root geometry: %w", state.ID, err)
+				}
+				rootRect = rootGeom.Rect
+			} else {
+				viewport, err := host.ViewportGeometry()
+				if err != nil {
+					return fmt.Errorf("intersection observer %d viewport geometry: %w", state.ID, err)
+				}
+				rootRect = browser.DOMRect{Width: viewport.InnerWidth, Height: viewport.InnerHeight}
+			}
+			rootRect.X -= state.RootMargin[3]
+			rootRect.Y -= state.RootMargin[0]
+			rootRect.Width += state.RootMargin[1] + state.RootMargin[3]
+			rootRect.Height += state.RootMargin[0] + state.RootMargin[2]
+
+			entries := make([]memory.Value, 0, len(state.Observations))
+			for index := range state.Observations {
+				observation := &state.Observations[index]
+				geometry, err := host.ElementGeometry(observation.Target)
+				if err != nil {
+					return fmt.Errorf("intersection observer %d target %#v geometry: %w", state.ID, observation.Target, err)
+				}
+				bounding := geometry.Rect
+				ix1 := math.Max(bounding.X, rootRect.X)
+				iy1 := math.Max(bounding.Y, rootRect.Y)
+				ix2 := math.Min(bounding.X+bounding.Width, rootRect.X+rootRect.Width)
+				iy2 := math.Min(bounding.Y+bounding.Height, rootRect.Y+rootRect.Height)
+				var intersection browser.DOMRect
+				isIntersecting := false
+				ratio := 0.0
+				if ix2 >= ix1 && iy2 >= iy1 && (bounding.Width > 0 || bounding.Height > 0) {
+					iw := ix2 - ix1
+					ih := iy2 - iy1
+					if iw > 0 || ih > 0 || (bounding.Width == 0 && bounding.Height == 0) {
+						isIntersecting = true
+						intersection = browser.DOMRect{X: ix1, Y: iy1, Width: iw, Height: ih}
+						area := bounding.Width * bounding.Height
+						if area > 0 {
+							ratio = math.Min(1, math.Max(0, (iw*ih)/area))
+						} else {
+							ratio = 1
+						}
+					}
+				}
+				bucket := intersectionBucket(isIntersecting, ratio, state.Thresholds)
+				if observation.Delivered && observation.IsIntersecting == isIntersecting && observation.ThresholdBucket == bucket {
+					continue
+				}
+				observation.Delivered = true
+				observation.IsIntersecting = isIntersecting
+				observation.ThresholdBucket = bucket
+				entry, err := realm.newIntersectionObserverEntry(context, observation.Target, bounding, rootRect, intersection, isIntersecting, ratio)
+				if err != nil {
+					return err
+				}
+				entries = append(entries, entry)
+			}
+			if len(entries) == 0 {
+				continue
+			}
+			delivered = true
+			array, err := context.NewArray(uint32(len(entries)))
+			if err != nil {
+				return err
+			}
+			for index, entry := range entries {
+				if err := context.SetArrayElement(array, uint32(index), entry); err != nil {
+					return err
+				}
+			}
+			cacheKey, err := intersectionObserverCacheKey(context, state.ID)
+			if err != nil {
+				return err
+			}
+			observer, found, err := context.MapGet(realm.bindings.observerCache, cacheKey)
+			if err != nil || !found {
+				return fmt.Errorf("nativeengine: IntersectionObserver %d lost its wrapper", state.ID)
+			}
+			if err := realm.invokeCallbackArgumentsLocked(context, state.Callback, false, memory.UndefinedValue(), memory.RefValue(array), observer); err != nil {
+				if realm.reportCallbackExceptionLocked(context, "IntersectionObserver callback", err) {
+					continue
+				}
+				return err
+			}
+		}
+		if !delivered {
+			return nil
+		}
+	}
+	return fmt.Errorf("nativeengine: IntersectionObserver delivery did not stabilize")
+}
+
+func (realm *Realm) newIntersectionObserverEntry(
+	context *browserruntime.TaskContext,
+	target browser.NodeHandle,
+	bounding, rootBounds, intersection browser.DOMRect,
+	isIntersecting bool,
+	ratio float64,
+) (memory.Value, error) {
+	entry, err := context.NewHeapObject()
+	if err != nil {
+		return memory.Value{}, err
+	}
+	targetValue, err := realm.wrappedNodeValue(context, target)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	boundingVal, err := realm.newDOMRect(context, bounding)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	rootVal, err := realm.newDOMRect(context, rootBounds)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	intersectionVal, err := realm.newDOMRect(context, intersection)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	now := 0.0
+	if animHost, ok := realm.host.(browser.AnimationFrameHost); ok {
+		now = animHost.PerformanceNow()
+	}
+	for _, field := range []struct {
+		name  string
+		value memory.Value
+	}{
+		{"target", targetValue},
+		{"boundingClientRect", boundingVal},
+		{"rootBounds", rootVal},
+		{"intersectionRect", intersectionVal},
+		{"isIntersecting", memory.BoolValue(isIntersecting)},
+		{"intersectionRatio", memory.NumberValue(ratio)},
+		{"time", memory.NumberValue(now)},
+	} {
+		if err := defineData(context, entry, field.name, field.value, false, true, false); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return memory.RefValue(entry), nil
 }
 
 func (realm *Realm) mutationObserverConstructor(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {

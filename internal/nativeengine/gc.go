@@ -24,11 +24,12 @@ type canonicalCache struct {
 }
 
 type evacuatedMutationObserver struct {
-	id       uint64
-	callback browser.ValueHandle
-	wrapper  memory.Ref
-	function memory.Ref
-	resize   bool
+	id           uint64
+	callback     browser.ValueHandle
+	wrapper      memory.Ref
+	function     memory.Ref
+	resize       bool
+	intersection bool
 }
 
 type evacuatedEventListener struct {
@@ -117,7 +118,16 @@ func (realm *Realm) collectGarbageLocked(
 		return nil, err
 	}
 
-	_, collectErr := realm.runtime.CollectNativeWithOptionalRoots(externalRoots, realm.persistent.Roots()...)
+	_, collectErr := realm.runtime.CollectNativeRegionsWithOptionalRoots(realm.ownedRegionsLocked(), externalRoots, realm.persistent.Roots()...)
+	if collectErr == nil && len(realm.promotedRegions) != 0 {
+		kept := realm.promotedRegions[:0]
+		for _, id := range realm.promotedRegions {
+			if meta, metaErr := store.RegionMetadata(id); metaErr == nil && meta.State != memory.RegionDestroyed {
+				kept = append(kept, id)
+			}
+		}
+		realm.promotedRegions = kept
+	}
 	collected, restoreErr := realm.restoreCanonicalCachesLocked(caches)
 	observerRestoreErr := realm.restoreMutationObserversLocked(store, owner, observers, observerLifetime)
 	listenerRestoreErr := realm.restoreEventListenersLocked(store, owner, listeners, listenerLifetime)
@@ -143,7 +153,7 @@ func (realm *Realm) collectGarbageLocked(
 }
 
 func (realm *Realm) evacuateMutationObserversLocked(store *memory.Store, owner ownership.OwnerID) ([]evacuatedMutationObserver, error) {
-	observers := make([]evacuatedMutationObserver, 0, len(realm.mutationObservers)+len(realm.resizeObservers))
+	observers := make([]evacuatedMutationObserver, 0, len(realm.mutationObservers)+len(realm.resizeObservers)+len(realm.intersectionObservers))
 	for id, state := range realm.mutationObservers {
 		observerKey := memory.NumberValue(float64(id))
 		wrapper, found, err := store.MapGet(owner, realm.persistentObserverCache, observerKey)
@@ -180,6 +190,28 @@ func (realm *Realm) evacuateMutationObserversLocked(store *memory.Store, owner o
 			return nil, err
 		}
 	}
+	for id, state := range realm.intersectionObservers {
+		keyRef, err := store.AllocString(owner, realm.persistentRegion, "io:"+strconv.FormatUint(id, 10))
+		if err != nil {
+			return nil, err
+		}
+		wrapper, found, getErr := store.MapGet(owner, realm.persistentObserverCache, memory.RefValue(keyRef))
+		freeErr := store.Free(owner, keyRef)
+		if getErr != nil || freeErr != nil || !found || !wrapper.IsRef() {
+			return nil, errors.Join(getErr, freeErr, fmt.Errorf("nativeengine: IntersectionObserver %d lost its wrapper", id))
+		}
+		callbackKey := memory.NumberValue(float64(state.Callback))
+		function, found, err := store.MapGet(owner, realm.persistentCallbackCache, callbackKey)
+		if err != nil || !found || !function.IsRef() {
+			return nil, errors.Join(err, fmt.Errorf("nativeengine: IntersectionObserver %d lost callback %d", id, state.Callback))
+		}
+		observers = append(observers, evacuatedMutationObserver{
+			id: id, callback: state.Callback, wrapper: wrapper.Ref(), function: function.Ref(), intersection: true,
+		})
+		if _, err := store.MapDelete(owner, realm.persistentCallbackCache, callbackKey); err != nil {
+			return nil, err
+		}
+	}
 	if err := store.MapClear(owner, realm.persistentObserverCache); err != nil {
 		return nil, err
 	}
@@ -198,6 +230,19 @@ func (realm *Realm) restoreMutationObserversLocked(
 				if observer.resize {
 					state := realm.resizeObservers[observer.id]
 					delete(realm.resizeObservers, observer.id)
+					if state != nil && len(state.Observations) != 0 {
+						if lifetime == nil {
+							return fmt.Errorf("nativeengine: browser host does not expose observer target lifetimes")
+						}
+						for _, observation := range state.Observations {
+							if releaseErr := lifetime.ReleaseNodeObserverTarget(observation.Target); releaseErr != nil {
+								return releaseErr
+							}
+						}
+					}
+				} else if observer.intersection {
+					state := realm.intersectionObservers[observer.id]
+					delete(realm.intersectionObservers, observer.id)
 					if state != nil && len(state.Observations) != 0 {
 						if lifetime == nil {
 							return fmt.Errorf("nativeengine: browser host does not expose observer target lifetimes")
@@ -229,6 +274,13 @@ func (realm *Realm) restoreMutationObserversLocked(
 		if observer.resize {
 			label = "ResizeObserver"
 			observerKey = resizeObserverCacheKey(observer.id)
+		} else if observer.intersection {
+			label = "IntersectionObserver"
+			keyRef, err := store.AllocString(owner, realm.persistentRegion, "io:"+strconv.FormatUint(observer.id, 10))
+			if err != nil {
+				return err
+			}
+			observerKey = memory.RefValue(keyRef)
 		}
 		if _, err := store.Kind(owner, observer.function); err != nil {
 			return fmt.Errorf("nativeengine: live %s %d lost callback: %w", label, observer.id, err)

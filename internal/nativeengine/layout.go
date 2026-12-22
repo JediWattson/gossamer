@@ -295,6 +295,25 @@ func (realm *Realm) geometryOperands(context *browserruntime.TaskContext, this m
 	return handle, host, nil
 }
 
+func (realm *Realm) domRectConstructor(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if !this.IsRef() {
+		return memory.Value{}, fmt.Errorf("%w: DOMRect constructor requires new", browserruntime.ErrOperandType)
+	}
+	rect := browser.DOMRect{}
+	for index, dest := range []*float64{&rect.X, &rect.Y, &rect.Width, &rect.Height} {
+		if index >= len(arguments) || arguments[index].Kind() == memory.ValueUndefined {
+			continue
+		}
+		if arguments[index].Kind() == memory.ValueNumber {
+			*dest = arguments[index].Number()
+		}
+	}
+	if err := realm.initializeDOMRect(context, this.Ref(), rect); err != nil {
+		return memory.Value{}, err
+	}
+	return memory.UndefinedValue(), nil
+}
+
 func (realm *Realm) newDOMRect(context *browserruntime.TaskContext, rect browser.DOMRect) (memory.Value, error) {
 	object, err := context.NewHeapObject()
 	if err != nil {
@@ -303,6 +322,13 @@ func (realm *Realm) newDOMRect(context *browserruntime.TaskContext, rect browser
 	if err := context.SetPrototype(object, memory.RefValue(realm.bindings.domRectPrototype)); err != nil {
 		return memory.Value{}, err
 	}
+	if err := realm.initializeDOMRect(context, object, rect); err != nil {
+		return memory.Value{}, err
+	}
+	return memory.RefValue(object), nil
+}
+
+func (realm *Realm) initializeDOMRect(context *browserruntime.TaskContext, object memory.Ref, rect browser.DOMRect) error {
 	left, right := rect.X, rect.X+rect.Width
 	if left > right {
 		left, right = right, left
@@ -311,15 +337,18 @@ func (realm *Realm) newDOMRect(context *browserruntime.TaskContext, rect browser
 	if top > bottom {
 		top, bottom = bottom, top
 	}
-	for name, value := range map[string]float64{
-		"x": rect.X, "y": rect.Y, "width": rect.Width, "height": rect.Height,
-		"top": top, "right": right, "bottom": bottom, "left": left,
+	for _, field := range []struct {
+		name  string
+		value float64
+	}{
+		{"x", rect.X}, {"y", rect.Y}, {"width", rect.Width}, {"height", rect.Height},
+		{"top", top}, {"right", right}, {"bottom", bottom}, {"left", left},
 	} {
-		if err := defineData(context, object, name, memory.NumberValue(value), false, true, false); err != nil {
-			return memory.Value{}, err
+		if err := defineData(context, object, field.name, memory.NumberValue(field.value), false, true, false); err != nil {
+			return err
 		}
 	}
-	return memory.RefValue(object), nil
+	return nil
 }
 
 func (realm *Realm) domRectToJSON(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {

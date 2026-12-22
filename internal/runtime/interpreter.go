@@ -1744,10 +1744,26 @@ func (execution *execution) resolveBindingOperandFound(frame *Frame, index uint3
 		cache.valid = true
 		return value, true, nil
 	}
-	// Browser globals may be properties created through globalThis rather than
-	// Context bindings. Preserve TaskContext's object-backed global fallback
-	// after the fast lexical lookup misses.
-	return execution.context.ResolveBinding(environment, name)
+	// Browser globals may be own or inherited properties (including Window
+	// accessors like innerWidth/innerHeight) on globalThis rather than Context
+	// bindings. Resolve them through globalThis's prototype chain and invoke
+	// accessors with globalThis as receiver.
+	globalName, nameErr := execution.context.NewString("globalThis")
+	if nameErr != nil {
+		return memory.Value{}, false, nameErr
+	}
+	global, hasGlobal, resolveErr := execution.context.Realm.Store().ResolveBinding(execution.context.Owner, environment, globalName)
+	if resolveErr != nil || !hasGlobal || !global.IsRef() {
+		return memory.Value{}, false, resolveErr
+	}
+	_, descriptor, propFound, descErr := execution.context.ResolvePropertyDescriptor(global.Ref(), name)
+	if descErr != nil || !propFound {
+		return memory.Value{}, false, descErr
+	}
+	if descriptor.Kind == memory.PropertyAccessor {
+		return execution.getProperty(global, memory.RefValue(name))
+	}
+	return descriptor.Value(), true, nil
 }
 
 func (execution *execution) setBindingOperand(frame *Frame, index uint32, value memory.Value) error {
@@ -1774,6 +1790,16 @@ func (execution *execution) setBindingOperand(frame *Frame, index uint32, value 
 		return err
 	}
 	if !found {
+		globalName, nameErr := execution.context.NewString("globalThis")
+		if nameErr == nil {
+			global, hasGlobal, resolveErr := execution.context.Realm.Store().ResolveBinding(execution.context.Owner, environment, globalName)
+			if resolveErr == nil && hasGlobal && global.IsRef() {
+				_, _, propFound, descErr := execution.context.ResolvePropertyDescriptor(global.Ref(), name)
+				if descErr == nil && propFound {
+					return execution.setPropertyValue(global, memory.RefValue(name), value)
+				}
+			}
+		}
 		return execution.context.SetBinding(environment, name, value)
 	}
 	cache.environment = environment

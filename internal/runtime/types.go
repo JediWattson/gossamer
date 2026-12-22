@@ -399,7 +399,22 @@ func (context *TaskContext) SetBinding(contextRef, name memory.Ref, value memory
 	if context == nil || context.Realm == nil {
 		return fmt.Errorf("runtime: nil task context")
 	}
-	return context.Realm.store.SetBinding(context.Owner, contextRef, name, value)
+	err := context.Realm.store.SetBinding(context.Owner, contextRef, name, value)
+	if !errors.Is(err, memory.ErrBindingNotFound) {
+		return err
+	}
+	globalName, nameErr := context.NewString("globalThis")
+	if nameErr != nil {
+		return err
+	}
+	global, found, resolveErr := context.Realm.store.ResolveBinding(context.Owner, contextRef, globalName)
+	if resolveErr != nil || !found || !global.IsRef() {
+		return err
+	}
+	if _, hasOwn, ownErr := context.Realm.store.GetOwnProperty(context.Owner, global.Ref(), name); ownErr != nil || !hasOwn {
+		return err
+	}
+	return context.Realm.store.SetProperty(context.Owner, global.Ref(), name, value)
 }
 
 func (context *TaskContext) SetBindingAt(location memory.BindingLocation, value memory.Value) error {

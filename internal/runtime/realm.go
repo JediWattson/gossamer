@@ -136,6 +136,22 @@ func (realm *Realm) CollectNativeWithOptionalRoots(optional []memory.Ref, roots 
 	return realm.store.CollectWithOptionalRoots(realm.owner, optional, roots...)
 }
 
+// CollectNativeRegionsWithOptionalRoots scopes collection to one Realm
+// instance's owned physical regions while leaving sibling regions of the same
+// owner (such as BFCache-suspended documents) untouched.
+func (realm *Realm) CollectNativeRegionsWithOptionalRoots(regions []memory.RegionID, optional []memory.Ref, roots ...memory.Ref) (memory.Collection, error) {
+	if realm == nil {
+		return memory.Collection{}, fmt.Errorf("runtime: nil realm")
+	}
+	if realm.closed.Load() {
+		return memory.Collection{}, ErrRealmClosed
+	}
+	if realm.executing.Load() {
+		return memory.Collection{}, ErrRealmRunning
+	}
+	return realm.store.CollectRegionsWithOptionalRoots(realm.owner, regions, optional, roots...)
+}
+
 // EnqueueTask adds externally initiated work that carries no shadow objects.
 func (realm *Realm) EnqueueTask(run TaskFunc) (TaskID, error) {
 	return realm.enqueue(realm.Tasks, run, ownership.OwnerID{}, nil)

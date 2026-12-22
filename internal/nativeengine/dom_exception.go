@@ -34,6 +34,7 @@ var domExceptionCodes = map[string]uint32{
 	"InvalidStateError":     11,
 	"SyntaxError":           12,
 	"NamespaceError":        14,
+	"SecurityError":         18,
 	"InvalidNodeTypeError":  24,
 }
 
@@ -70,7 +71,8 @@ func (realm *Realm) newDOMExceptionConstructor(context *browserruntime.TaskConte
 	for constant, code := range map[string]uint32{
 		"INDEX_SIZE_ERR": 1, "HIERARCHY_REQUEST_ERR": 3, "INVALID_CHARACTER_ERR": 5,
 		"NOT_FOUND_ERR": 8, "NOT_SUPPORTED_ERR": 9, "INVALID_STATE_ERR": 11,
-		"SYNTAX_ERR": 12, "NAMESPACE_ERR": 14, "INVALID_NODE_TYPE_ERR": 24,
+		"SYNTAX_ERR": 12, "NAMESPACE_ERR": 14, "SECURITY_ERR": 18,
+		"INVALID_NODE_TYPE_ERR": 24, "DATA_CLONE_ERR": 25,
 	} {
 		value := memory.NumberValue(float64(code))
 		if err := defineData(context, constructor, constant, value, false, false, false); err != nil {

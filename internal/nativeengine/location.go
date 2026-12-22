@@ -15,10 +15,10 @@ const (
 	nativeLocationToString
 )
 
-func (realm *Realm) newLocation(context *browserruntime.TaskContext, document browser.DocumentGeneration) (memory.Ref, error) {
+func (realm *Realm) newLocation(context *browserruntime.TaskContext, document browser.DocumentGeneration, prototype memory.Ref) (memory.Ref, error) {
 	location, err := realm.newHostWrapperLocked(context, memory.HostObject{
 		Class: hostClassLocation, Scope: uint64(document), Identity: 1,
-	}, realm.active.ObjectPrototype)
+	}, prototype)
 	if err != nil {
 		return memory.Ref{}, err
 	}

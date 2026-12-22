@@ -33,7 +33,7 @@ func (store *Store) Collect(owner ownership.OwnerID, roots ...Ref) (Collection, 
 	}
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	return store.collectLocked(owner, 0, roots, nil)
+	return store.collectLocked(owner, nil, true, 0, roots, nil)
 }
 
 // CollectWithOptionalRoots is the owner-local collection boundary for roots
@@ -47,7 +47,53 @@ func (store *Store) CollectWithOptionalRoots(owner ownership.OwnerID, optional [
 	}
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
-	return store.collectLocked(owner, 0, roots, optional)
+	return store.collectLocked(owner, nil, true, 0, roots, optional)
+}
+
+// CollectRegionsWithOptionalRoots reclaims unreachable slots across an explicit
+// subset of private regions owned by owner while leaving sibling regions of the
+// same owner (such as BFCache-suspended documents) untouched. Already-destroyed
+// secondary regions are skipped; empty non-primary regions are reclaimed.
+func (store *Store) CollectRegionsWithOptionalRoots(owner ownership.OwnerID, regionIDs []RegionID, optional []Ref, roots ...Ref) (Collection, error) {
+	if store == nil {
+		return Collection{}, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	selected := make([]RegionID, 0, len(regionIDs))
+	seen := make(map[RegionID]struct{}, len(regionIDs))
+	var primary RegionID
+	for index, id := range regionIDs {
+		if id == 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		region := store.regions[id]
+		if region == nil {
+			if store.assignedRegionIDLocked(id) {
+				if index > 0 {
+					continue
+				}
+				return Collection{}, fmt.Errorf("%w: R%d", ErrRegionDestroyed, id)
+			}
+			return Collection{}, fmt.Errorf("%w: R%d", ErrUnknownRegion, id)
+		}
+		if region.State != RegionPrivate || region.Owner != owner {
+			return Collection{}, store.accessError(region, owner)
+		}
+		if primary == 0 {
+			primary = id
+		}
+		seen[id] = struct{}{}
+		selected = append(selected, id)
+	}
+	if len(selected) == 0 {
+		return Collection{}, nil
+	}
+	sort.Slice(selected, func(i, j int) bool { return selected[i] < selected[j] })
+	return store.collectLocked(owner, selected, true, primary, roots, optional)
 }
 
 // CollectRegion reclaims unreachable slots from one private physical region.
@@ -70,24 +116,29 @@ func (store *Store) CollectRegion(owner ownership.OwnerID, regionID RegionID, ro
 	if region.State != RegionPrivate || region.Owner != owner {
 		return Collection{}, store.accessError(region, owner)
 	}
-	return store.collectLocked(owner, regionID, roots, nil)
+	return store.collectLocked(owner, []RegionID{regionID}, false, regionID, roots, nil)
 }
 
-func (store *Store) collectLocked(owner ownership.OwnerID, regionID RegionID, roots, optionalRoots []Ref) (Collection, error) {
+func (store *Store) collectLocked(owner ownership.OwnerID, selectedRegions []RegionID, destroyEmpty bool, preserveRegion RegionID, roots, optionalRoots []Ref) (Collection, error) {
 	if store.closed {
 		return Collection{}, ErrStoreClosed
 	}
 	owned := make(map[Ref]struct{})
 	ownedRefs := make([]Ref, 0)
 	var regionIDs []RegionID
-	if regionID != 0 {
-		regionIDs = []RegionID{regionID}
+	var selectedSet map[RegionID]struct{}
+	if len(selectedRegions) != 0 {
+		regionIDs = selectedRegions
+		selectedSet = make(map[RegionID]struct{}, len(selectedRegions))
+		for _, id := range selectedRegions {
+			selectedSet[id] = struct{}{}
+		}
 	} else if record, exists := store.owners[owner]; exists {
 		regionIDs = sortedRegionSet(ownerRegionSet(record))
 	}
 	for _, id := range regionIDs {
 		region := store.regions[id]
-		if region == nil || region.State != RegionPrivate || region.Owner != owner || regionID != 0 && id != regionID {
+		if region == nil || region.State != RegionPrivate || region.Owner != owner {
 			continue
 		}
 		for index := range region.Slots {
@@ -125,8 +176,13 @@ func (store *Store) collectLocked(owner ownership.OwnerID, regionID RegionID, ro
 			}
 			return Collection{}, err
 		}
-		if region.State != RegionPrivate || region.Owner != owner || regionID != 0 && region.ID != regionID {
+		if region.State != RegionPrivate || region.Owner != owner {
 			continue
+		}
+		if selectedSet != nil {
+			if _, included := selectedSet[region.ID]; !included {
+				continue
+			}
 		}
 		if _, exists := rootSet[root]; exists {
 			continue
@@ -363,9 +419,12 @@ func (store *Store) collectLocked(owner ownership.OwnerID, regionID RegionID, ro
 	store.stats.CollectedSlots += result.ReclaimedSlots
 	store.stats.CollectedBytes += result.ReclaimedBytes
 	store.stats.WeakEntriesCleared += result.ClearedWeakEntries
-	if regionID == 0 {
+	if destroyEmpty {
 		empty := make(map[RegionID]struct{})
 		for _, id := range regionIDs {
+			if preserveRegion != 0 && id == preserveRegion {
+				continue
+			}
 			region := store.regions[id]
 			if region == nil || region.State != RegionPrivate || region.Owner != owner || regionHasOccupiedSlots(region) {
 				continue

@@ -899,6 +899,27 @@ func (realm *Realm) newInputEvent(context *browserruntime.TaskContext, input bro
 			return memory.Ref{}, err
 		}
 	}
+	switch input.Type {
+	case browser.InputPageHide, browser.InputPageShow:
+		if err := defineData(context, event, "persisted", memory.BoolValue(input.Persisted), true, true, true); err != nil {
+			return memory.Ref{}, err
+		}
+	case browser.InputPopState:
+		state, stateErr := decodeHistoryStateValue(context, input.Data)
+		if stateErr != nil {
+			return memory.Ref{}, stateErr
+		}
+		if err := defineData(context, event, "state", state, true, true, true); err != nil {
+			return memory.Ref{}, err
+		}
+	case browser.InputHashChange:
+		if err := defineData(context, event, "oldURL", key, true, true, true); err != nil {
+			return memory.Ref{}, err
+		}
+		if err := defineData(context, event, "newURL", code, true, true, true); err != nil {
+			return memory.Ref{}, err
+		}
+	}
 	if err := defineData(context, event, eventBrandProperty, memory.BoolValue(true), false, false, false); err != nil {
 		return memory.Ref{}, err
 	}
@@ -967,7 +988,9 @@ func setDataValue(context *browserruntime.TaskContext, object memory.Ref, name s
 func inputEventBubbles(eventType browser.InputEventType) bool {
 	switch eventType {
 	case browser.InputPointerEnter, browser.InputPointerLeave, browser.InputFocus, browser.InputBlur, browser.InputScroll,
-		browser.InputResize, browser.InputLoad, browser.InputError:
+		browser.InputResize, browser.InputLoad, browser.InputError,
+		browser.InputPopState, browser.InputHashChange, browser.InputBeforeUnload,
+		browser.InputPageHide, browser.InputUnload, browser.InputPageShow:
 		return false
 	default:
 		return true
@@ -978,7 +1001,8 @@ func inputEventCancelable(eventType browser.InputEventType) bool {
 	switch eventType {
 	case browser.InputInput, browser.InputFocus, browser.InputBlur, browser.InputFocusIn, browser.InputFocusOut,
 		browser.InputChange, browser.InputCompositionStart, browser.InputCompositionUpdate, browser.InputCompositionEnd,
-		browser.InputScroll, browser.InputResize, browser.InputLoad, browser.InputError:
+		browser.InputScroll, browser.InputResize, browser.InputDOMContentLoaded, browser.InputLoad, browser.InputError,
+		browser.InputPopState, browser.InputHashChange, browser.InputPageHide, browser.InputUnload, browser.InputPageShow:
 		return false
 	default:
 		return true

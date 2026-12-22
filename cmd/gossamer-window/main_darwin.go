@@ -25,6 +25,8 @@ import (
 	"github.com/JediWattson/gossamer/internal/window"
 )
 
+const defaultEngineName = "strand"
+
 func main() {
 	// AppKit must be initialized and pumped from the process main thread.
 	runtime.LockOSThread()
@@ -32,7 +34,7 @@ func main() {
 	launchStarted := time.Now()
 
 	icuData := flag.String("icu-data", os.Getenv("GOSSAMER_V8_ICU_DATA"), "path to the pinned V8 build's icudtl.dat")
-	engineName := flag.String("engine", "v8", "JavaScript engine: strand or v8")
+	engineName := flag.String("engine", defaultEngineName, "JavaScript engine: strand or v8")
 	title := flag.String("title", "", "native window title")
 	sessionFile := flag.String("session-file", "", "optional path for Graphite tab-session restore")
 	memoryProfile := flag.String("memory-profile", "", "optional JSONL browser memory timeline path")
