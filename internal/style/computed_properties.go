@@ -36,6 +36,19 @@ func ComputedPropertyValue(computed ComputedStyle, property string) (string, boo
 	return definition.serialize(computed), true
 }
 
+// IsKnownComputedProperty reports whether property names a supported
+// computed-style longhand or CSS shorthand (matched ASCII case-insensitively).
+func IsKnownComputedProperty(property string) bool {
+	lower := asciiLower(property)
+	if _, ok := lookupPropertyDefinition(lower); ok {
+		return true
+	}
+	if _, ok := shorthandTargets[lower]; ok {
+		return true
+	}
+	return lower == "all" || lower == "cssfloat"
+}
+
 func asciiLower(source string) string {
 	result := []byte(source)
 	for index, value := range result {

@@ -10,6 +10,7 @@ import (
 	"github.com/JediWattson/gossamer/internal/dom"
 	browserruntime "github.com/JediWattson/gossamer/internal/runtime"
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
+	"github.com/JediWattson/gossamer/internal/style"
 )
 
 func (realm *Realm) elementGetAttributeNames(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
@@ -122,10 +123,66 @@ func (realm *Realm) facadeRecord(context *browserruntime.TaskContext, object mem
 		return memory.HostObject{}, false, err
 	}
 	switch record.Class {
-	case hostClassClassList, hostClassDataset, hostClassStyle, hostClassComputedStyle, hostClassFormElements, hostClassSelectOptions, hostClassLocation, hostClassCanvas2D:
+	case hostClassClassList, hostClassDataset, hostClassStyle, hostClassComputedStyle, hostClassFormElements, hostClassSelectOptions, hostClassChildrenCollection, hostClassLocation, hostClassCanvas2D:
 		return record, true, nil
 	default:
 		return memory.HostObject{}, false, nil
+	}
+}
+
+func (realm *Realm) facadeOwnKeys(context *browserruntime.TaskContext, object memory.Ref) ([]string, bool, error) {
+	record, facade, err := realm.facadeRecord(context, object)
+	if err != nil || !facade {
+		return nil, facade, err
+	}
+	handle := browser.NodeHandle{Document: browser.DocumentGeneration(record.Scope), Node: dom.NodeID(record.Identity)}
+	switch record.Class {
+	case hostClassComputedStyle:
+		host, ok := realm.host.(browser.DOMComputedStyleHost)
+		if !ok {
+			return nil, true, fmt.Errorf("nativeengine: browser host does not expose computed style")
+		}
+		pseudo, pseudoErr := realm.computedStylePseudo(context, object)
+		if pseudoErr != nil {
+			return nil, true, pseudoErr
+		}
+		names, namesErr := host.ComputedStylePropertyNames(handle, pseudo)
+		if namesErr != nil {
+			return nil, true, namesErr
+		}
+		keys := make([]string, len(names))
+		for index := range names {
+			keys[index] = strconv.Itoa(index)
+		}
+		return keys, true, nil
+	case hostClassClassList:
+		tokens, tokenErr := realm.classTokens(handle)
+		if tokenErr != nil {
+			return nil, true, tokenErr
+		}
+		keys := make([]string, len(tokens))
+		for index := range tokens {
+			keys[index] = strconv.Itoa(index)
+		}
+		return keys, true, nil
+	case hostClassDataset:
+		host, hostErr := realm.elementHost()
+		if hostErr != nil {
+			return nil, true, hostErr
+		}
+		attrs, attrErr := host.AttributeNames(handle)
+		if attrErr != nil {
+			return nil, true, attrErr
+		}
+		keys := make([]string, 0, len(attrs))
+		for _, attr := range attrs {
+			if key, ok := datasetKeyFromAttribute(attr); ok {
+				keys = append(keys, key)
+			}
+		}
+		return keys, true, nil
+	default:
+		return nil, false, nil
 	}
 }
 
@@ -169,9 +226,22 @@ func (realm *Realm) facadePropertyGet(context *browserruntime.TaskContext, objec
 	}
 	handle := browser.NodeHandle{Document: browser.DocumentGeneration(record.Scope), Node: dom.NodeID(record.Identity)}
 	switch record.Class {
-	case hostClassFormElements, hostClassSelectOptions:
+	case hostClassFormElements, hostClassSelectOptions, hostClassChildrenCollection:
 		value, found, err := realm.formCollectionNamedProperty(context, object, name)
 		return value, found, true, err
+	case hostClassClassList:
+		if index, indexErr := strconv.ParseUint(name, 10, 32); indexErr == nil {
+			tokens, tokenErr := realm.classTokens(handle)
+			if tokenErr != nil {
+				return memory.Value{}, false, true, tokenErr
+			}
+			if index >= uint64(len(tokens)) {
+				return memory.Value{}, false, true, nil
+			}
+			valueRef, valueErr := newString(context, tokens[index])
+			return valueRef, true, true, valueErr
+		}
+		return memory.Value{}, false, false, nil
 	case hostClassDataset:
 		value, found, err := realm.host.GetAttribute(handle, datasetAttribute(name))
 		if err != nil || !found {
@@ -206,8 +276,12 @@ func (realm *Realm) facadePropertyGet(context *browserruntime.TaskContext, objec
 		if !ok {
 			return memory.Value{}, false, true, fmt.Errorf("nativeengine: browser host does not expose computed style")
 		}
+		pseudo, pseudoErr := realm.computedStylePseudo(context, object)
+		if pseudoErr != nil {
+			return memory.Value{}, false, true, pseudoErr
+		}
 		if index, indexErr := strconv.ParseUint(name, 10, 32); indexErr == nil {
-			names, namesErr := host.ComputedStylePropertyNames(handle, "")
+			names, namesErr := host.ComputedStylePropertyNames(handle, pseudo)
 			if namesErr != nil {
 				return memory.Value{}, false, true, namesErr
 			}
@@ -217,9 +291,17 @@ func (realm *Realm) facadePropertyGet(context *browserruntime.TaskContext, objec
 			valueRef, valueErr := newString(context, names[index])
 			return valueRef, true, true, valueErr
 		}
-		value, _, valueErr := host.ComputedStyleProperty(handle, "", cssPropertyName(name))
+		cssName := cssPropertyName(name)
+		value, found, valueErr := host.ComputedStyleProperty(handle, pseudo, cssName)
 		if valueErr != nil {
 			return memory.Value{}, false, true, valueErr
+		}
+		if !found {
+			if style.IsKnownComputedProperty(cssName) {
+				empty, emptyErr := newString(context, "")
+				return empty, true, true, emptyErr
+			}
+			return memory.Value{}, false, true, nil
 		}
 		valueRef, valueErr := newString(context, value)
 		return valueRef, true, true, valueErr
@@ -252,8 +334,11 @@ func (realm *Realm) facadePropertySet(context *browserruntime.TaskContext, objec
 		return false, nil
 	}
 	handle := browser.NodeHandle{Document: browser.DocumentGeneration(record.Scope), Node: dom.NodeID(record.Identity)}
-	if record.Class == hostClassFormElements || record.Class == hostClassSelectOptions {
+	if record.Class == hostClassFormElements || record.Class == hostClassSelectOptions || record.Class == hostClassChildrenCollection {
 		return true, memory.ErrReadOnlyProperty
+	}
+	if record.Class == hostClassComputedStyle {
+		return true, fmt.Errorf("%w: computed CSSStyleDeclaration is read-only", browserruntime.ErrOperandType)
 	}
 	text, err := valueString(context, value)
 	if err != nil {
@@ -268,8 +353,6 @@ func (realm *Realm) facadePropertySet(context *browserruntime.TaskContext, objec
 			return true, err
 		}
 		return true, host.SetStyleProperty(handle, cssPropertyName(name), text, "")
-	case hostClassComputedStyle:
-		return true, memory.ErrReadOnlyProperty
 	default:
 		return false, nil
 	}
@@ -282,7 +365,7 @@ func (realm *Realm) facadePropertyDelete(context *browserruntime.TaskContext, ob
 	}
 	handle := browser.NodeHandle{Document: browser.DocumentGeneration(record.Scope), Node: dom.NodeID(record.Identity)}
 	switch record.Class {
-	case hostClassFormElements, hostClassSelectOptions:
+	case hostClassFormElements, hostClassSelectOptions, hostClassChildrenCollection:
 		return false, true, nil
 	case hostClassDataset:
 		return true, true, realm.host.RemoveAttribute(handle, datasetAttribute(name))
@@ -294,7 +377,7 @@ func (realm *Realm) facadePropertyDelete(context *browserruntime.TaskContext, ob
 		_, err = host.RemoveStyleProperty(handle, cssPropertyName(name))
 		return true, true, err
 	case hostClassComputedStyle:
-		return false, true, memory.ErrReadOnlyProperty
+		return false, true, fmt.Errorf("%w: computed CSSStyleDeclaration is read-only", browserruntime.ErrOperandType)
 	default:
 		return false, false, nil
 	}
@@ -401,11 +484,11 @@ func (realm *Realm) classListValue(context *browserruntime.TaskContext, this mem
 	if err != nil {
 		return memory.Value{}, err
 	}
-	tokens, err := realm.classTokens(handle)
+	value, _, err := realm.host.GetAttribute(handle, "class")
 	if err != nil {
 		return memory.Value{}, err
 	}
-	return newString(context, strings.Join(tokens, " "))
+	return newString(context, value)
 }
 
 func (realm *Realm) classListLength(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
@@ -544,8 +627,101 @@ func (realm *Realm) classListItem(context *browserruntime.TaskContext, this memo
 	return newString(context, tokens[index])
 }
 
+func (realm *Realm) classListReplace(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassClassList)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	oldToken, err := classTokenArgument(context, arguments, 0)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	newToken, err := classTokenArgument(context, arguments, 1)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	tokens, err := realm.classTokens(handle)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	found := false
+	dedup := make([]string, 0, len(tokens))
+	seen := make(map[string]struct{}, len(tokens))
+	for _, token := range tokens {
+		candidate := token
+		if token == oldToken {
+			found = true
+			candidate = newToken
+		}
+		if _, exists := seen[candidate]; exists {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		dedup = append(dedup, candidate)
+	}
+	if !found {
+		return memory.BoolValue(false), nil
+	}
+	if err := realm.setClassTokens(handle, dedup); err != nil {
+		return memory.Value{}, err
+	}
+	return memory.BoolValue(true), nil
+}
+
 func (realm *Realm) classListToString(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
 	return realm.classListValue(context, this, arguments)
+}
+
+func (realm *Realm) classListIteratorMethod(methodName string) browserruntime.NativeFunction {
+	return func(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+		handle, err := realm.unwrapFacadeOrNode(context, this, hostClassClassList)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		tokens, err := realm.classTokens(handle)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		array, err := context.NewArray(uint32(len(tokens)))
+		if err != nil {
+			return memory.Value{}, err
+		}
+		for index, token := range tokens {
+			str, strErr := newString(context, token)
+			if strErr != nil {
+				return memory.Value{}, strErr
+			}
+			if err := context.SetArrayElement(array, uint32(index), str); err != nil {
+				return memory.Value{}, err
+			}
+		}
+		if methodName == "forEach" {
+			callback := argument(arguments, 0)
+			if !callback.IsRef() {
+				return memory.Value{}, fmt.Errorf("%w: DOMTokenList.forEach callback is not callable", browserruntime.ErrOperandType)
+			}
+			thisArg := argument(arguments, 1)
+			for index, token := range tokens {
+				str, strErr := newString(context, token)
+				if strErr != nil {
+					return memory.Value{}, strErr
+				}
+				if _, callErr := realm.interpreter.CallWithoutCheckpoint(context, callback.Ref(), thisArg, str, memory.NumberValue(float64(index)), this); callErr != nil {
+					return memory.Value{}, callErr
+				}
+			}
+			return memory.UndefinedValue(), nil
+		}
+		nameRef, err := context.NewString(methodName)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		fn, found, err := context.GetOwnProperty(realm.active.ArrayPrototype, nameRef)
+		if err != nil || !found || !fn.IsRef() {
+			return memory.Value{}, fmt.Errorf("nativeengine: Array.prototype.%s is unavailable", methodName)
+		}
+		return realm.interpreter.CallWithoutCheckpoint(context, fn.Ref(), memory.RefValue(array))
+	}
 }
 
 func classTokenArgument(context *browserruntime.TaskContext, arguments []memory.Value, index int) (string, error) {
@@ -559,7 +735,23 @@ func classTokenArgument(context *browserruntime.TaskContext, arguments []memory.
 	return token, nil
 }
 
-func (realm *Realm) styleCSSTextGet(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+func (realm *Realm) isComputedStyleReceiver(context *browserruntime.TaskContext, this memory.Value) (bool, error) {
+	if !this.IsRef() {
+		return false, nil
+	}
+	record, facade, err := realm.facadeRecord(context, this.Ref())
+	if err != nil || !facade {
+		return false, err
+	}
+	return record.Class == hostClassComputedStyle, nil
+}
+
+func (realm *Realm) styleCSSTextGet(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return realm.computedStyleCSSText(context, this, arguments)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -576,6 +768,11 @@ func (realm *Realm) styleCSSTextGet(context *browserruntime.TaskContext, this me
 }
 
 func (realm *Realm) styleCSSTextSet(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return memory.Value{}, fmt.Errorf("%w: computed CSSStyleDeclaration is read-only", browserruntime.ErrOperandType)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -591,7 +788,12 @@ func (realm *Realm) styleCSSTextSet(context *browserruntime.TaskContext, this me
 	return memory.UndefinedValue(), host.SetStyleCSSText(handle, value)
 }
 
-func (realm *Realm) styleLength(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+func (realm *Realm) styleLength(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return realm.computedStyleLength(context, this, arguments)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -605,6 +807,11 @@ func (realm *Realm) styleLength(context *browserruntime.TaskContext, this memory
 }
 
 func (realm *Realm) styleGetPropertyValue(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return realm.computedStyleGetPropertyValue(context, this, arguments)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -625,6 +832,11 @@ func (realm *Realm) styleGetPropertyValue(context *browserruntime.TaskContext, t
 }
 
 func (realm *Realm) styleGetPropertyPriority(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return realm.computedStyleGetPropertyPriority(context, this, arguments)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -645,6 +857,11 @@ func (realm *Realm) styleGetPropertyPriority(context *browserruntime.TaskContext
 }
 
 func (realm *Realm) styleSetProperty(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return memory.Value{}, fmt.Errorf("%w: computed CSSStyleDeclaration is read-only", browserruntime.ErrOperandType)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -672,6 +889,11 @@ func (realm *Realm) styleSetProperty(context *browserruntime.TaskContext, this m
 }
 
 func (realm *Realm) styleRemoveProperty(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return memory.Value{}, fmt.Errorf("%w: computed CSSStyleDeclaration is read-only", browserruntime.ErrOperandType)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -692,6 +914,11 @@ func (realm *Realm) styleRemoveProperty(context *browserruntime.TaskContext, thi
 }
 
 func (realm *Realm) styleItem(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if computed, err := realm.isComputedStyleReceiver(context, this); err != nil {
+		return memory.Value{}, err
+	} else if computed {
+		return realm.computedStyleItem(context, this, arguments)
+	}
 	handle, err := realm.unwrapFacadeOrNode(context, this, hostClassStyle)
 	if err != nil {
 		return memory.Value{}, err
@@ -722,7 +949,7 @@ func (realm *Realm) elementHost() (browser.DOMElementHost, error) {
 	return host, nil
 }
 
-func (realm *Realm) liveNodeArray(context *browserruntime.TaskContext, handle browser.NodeHandle, elementsOnly bool) (memory.Value, error) {
+func (realm *Realm) liveNodeArray(context *browserruntime.TaskContext, owner memory.Value, handle browser.NodeHandle, elementsOnly bool) (memory.Value, error) {
 	host, err := realm.elementHost()
 	if err != nil {
 		return memory.Value{}, err
@@ -743,6 +970,27 @@ func (realm *Realm) liveNodeArray(context *browserruntime.TaskContext, handle br
 	} else {
 		array, err = context.NewArray(0)
 		if err != nil {
+			return memory.Value{}, err
+		}
+		if elementsOnly {
+			if err := context.SetPrototype(array, memory.RefValue(realm.bindings.htmlCollectionPrototype)); err != nil {
+				return memory.Value{}, err
+			}
+			record, recErr := context.NewHostObject(memory.HostObject{
+				Class: hostClassChildrenCollection, Scope: uint64(handle.Document), Identity: uint64(handle.Node),
+			})
+			if recErr != nil {
+				return memory.Value{}, recErr
+			}
+			if err := defineData(context, array, hostRecordProperty, memory.RefValue(record), false, false, false); err != nil {
+				return memory.Value{}, err
+			}
+		} else {
+			if err := context.SetPrototype(array, memory.RefValue(realm.bindings.nodeListPrototype)); err != nil {
+				return memory.Value{}, err
+			}
+		}
+		if err := defineData(context, array, hostFacadeOwnerProperty, owner, false, false, false); err != nil {
 			return memory.Value{}, err
 		}
 		if err := context.MapSet(realm.bindings.collectionCache, key, memory.RefValue(array)); err != nil {
@@ -867,6 +1115,36 @@ func datasetAttribute(name string) string {
 		}
 	}
 	return builder.String()
+}
+
+func datasetKeyFromAttribute(attr string) (string, bool) {
+	if !strings.HasPrefix(attr, "data-") {
+		return "", false
+	}
+	rest := attr[len("data-"):]
+	var builder strings.Builder
+	upperNext := false
+	for _, r := range rest {
+		if r == '-' && !upperNext {
+			upperNext = true
+			continue
+		}
+		if upperNext {
+			if r >= 'a' && r <= 'z' {
+				builder.WriteRune(r - ('a' - 'A'))
+			} else {
+				builder.WriteByte('-')
+				builder.WriteRune(r)
+			}
+			upperNext = false
+			continue
+		}
+		builder.WriteRune(r)
+	}
+	if upperNext {
+		builder.WriteByte('-')
+	}
+	return builder.String(), true
 }
 
 func cssPropertyName(name string) string {

@@ -561,7 +561,11 @@ func (realm *Realm) selectionGetRangeAt(context *browserruntime.TaskContext, thi
 		return memory.Value{}, err
 	}
 	if index != 0 || !present {
-		return memory.Value{}, fmt.Errorf("%w: Selection range index is out of bounds", browserruntime.ErrOperandType)
+		exception, createErr := realm.newDOMExceptionValue(context, "IndexSizeError", "Selection range index is out of bounds")
+		if createErr != nil {
+			return memory.Value{}, createErr
+		}
+		return memory.Value{}, browserruntime.Throw(exception)
 	}
 	return value, nil
 }

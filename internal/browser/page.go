@@ -469,6 +469,27 @@ func (page *Page) ReleaseNodeEventTarget(handle NodeHandle) error {
 	return page.nodeLifetimes.releaseEventTarget(handle)
 }
 
+// IsNodeConnected reports whether handle refers to a live node currently
+// connected to the Page's active document tree.
+func (page *Page) IsNodeConnected(handle NodeHandle) (bool, error) {
+	if page == nil {
+		return false, fmt.Errorf("browser: nil page")
+	}
+	page.mutex.RLock()
+	defer page.mutex.RUnlock()
+	if page.closed {
+		return false, ErrPageClosed
+	}
+	if handle.Document != page.documentGeneration {
+		return false, nil
+	}
+	snapshot, err := page.document.Snapshot(handle.Node)
+	if err != nil {
+		return false, nil
+	}
+	return snapshot.Connected, nil
+}
+
 // RetainNodeObserverTarget adds one native observer registration claim. The
 // claim is separate from the weak JavaScript wrapper and from event listeners,
 // so a detached observation target remains resolvable until the registration

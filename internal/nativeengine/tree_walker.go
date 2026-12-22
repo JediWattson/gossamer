@@ -16,6 +16,12 @@ const (
 	nativeTreeWalkerFilter
 	nativeTreeWalkerCurrentNodeGet
 	nativeTreeWalkerCurrentNodeSet
+	nativeTreeWalkerParentNode
+	nativeTreeWalkerFirstChild
+	nativeTreeWalkerLastChild
+	nativeTreeWalkerPreviousSibling
+	nativeTreeWalkerNextSibling
+	nativeTreeWalkerPreviousNode
 	nativeTreeWalkerNextNode
 	nativeDocumentCreateNodeIterator
 	nativeNodeIteratorRoot
@@ -31,6 +37,7 @@ const (
 	treeWalkerBrandProperty        = "\x00gossamer.tree-walker.brand"
 	treeWalkerRootProperty         = "\x00gossamer.tree-walker.root"
 	treeWalkerCurrentProperty      = "\x00gossamer.tree-walker.current"
+	treeWalkerFollowingProperty    = "\x00gossamer.tree-walker.following"
 	treeWalkerWhatToShowProperty   = "\x00gossamer.tree-walker.what-to-show"
 	treeWalkerFilterProperty       = "\x00gossamer.tree-walker.filter"
 	nodeIteratorBrandProperty      = "\x00gossamer.node-iterator.brand"
@@ -39,6 +46,12 @@ const (
 	nodeIteratorBeforeProperty     = "\x00gossamer.node-iterator.before"
 	nodeIteratorWhatToShowProperty = "\x00gossamer.node-iterator.what-to-show"
 	nodeIteratorFilterProperty     = "\x00gossamer.node-iterator.filter"
+)
+
+const (
+	nodeFilterAccept = 1
+	nodeFilterReject = 2
+	nodeFilterSkip   = 3
 )
 
 const nodeFilterShowAll = uint32(math.MaxUint32)
@@ -94,10 +107,12 @@ func (realm *Realm) documentCreateTreeWalker(context *browserruntime.TaskContext
 		{treeWalkerBrandProperty, memory.BoolValue(true)},
 		{treeWalkerRootProperty, root},
 		{treeWalkerCurrentProperty, root},
+		{treeWalkerFollowingProperty, memory.NullValue()},
 		{treeWalkerWhatToShowProperty, memory.NumberValue(float64(whatToShow))},
 		{treeWalkerFilterProperty, filter},
 	} {
-		if err := defineData(context, walker, property.name, property.value, property.name == treeWalkerCurrentProperty, false, false); err != nil {
+		writable := property.name == treeWalkerCurrentProperty || property.name == treeWalkerFollowingProperty
+		if err := defineData(context, walker, property.name, property.value, writable, false, false); err != nil {
 			return memory.Value{}, err
 		}
 	}
@@ -196,7 +211,105 @@ func (realm *Realm) treeWalkerCurrentNodeSet(context *browserruntime.TaskContext
 	return memory.UndefinedValue(), nil
 }
 
-func (realm *Realm) treeWalkerNextNode(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+func (realm *Realm) treeWalkerSetCurrent(context *browserruntime.TaskContext, walker memory.Ref, host browser.DOMElementHost, root, node browser.NodeHandle, value memory.Value) error {
+	if err := setHiddenProperty(context, walker, treeWalkerCurrentProperty, value); err != nil {
+		return err
+	}
+	followingVal := memory.NullValue()
+	if next, found, err := nextFollowingOutsideSubtree(host, root, node); err == nil && found {
+		if wrapped, wrapErr := realm.wrappedNodeValue(context, next); wrapErr == nil {
+			followingVal = wrapped
+		}
+	}
+	return setHiddenProperty(context, walker, treeWalkerFollowingProperty, followingVal)
+}
+
+func (realm *Realm) treeWalkerFilterNode(context *browserruntime.TaskContext, host browser.DOMElementHost, state treeWalkerState, candidate browser.NodeHandle) (uint32, memory.Value, error) {
+	metadata, err := host.NodeMetadata(candidate)
+	if err != nil {
+		return nodeFilterSkip, memory.Value{}, err
+	}
+	if state.whatToShow&nodeFilterMask(metadata.Type) == 0 {
+		return nodeFilterSkip, memory.Value{}, nil
+	}
+	value, err := realm.wrappedNodeValue(context, candidate)
+	if err != nil {
+		return nodeFilterSkip, memory.Value{}, err
+	}
+	result, err := realm.treeWalkerFilterResult(context, state.filter, value)
+	return result, value, err
+}
+
+func treeNodeInSubtree(host browser.DOMElementHost, root, node browser.NodeHandle) (bool, error) {
+	for cur := node; ; {
+		if cur == root {
+			return true, nil
+		}
+		parent, found, err := host.RelatedNode(cur, browser.RelationParentNode)
+		if err != nil || !found {
+			return false, err
+		}
+		cur = parent
+	}
+}
+
+func nextFollowingOutsideSubtree(host browser.DOMElementHost, root, node browser.NodeHandle) (browser.NodeHandle, bool, error) {
+	for cur := node; cur != root; {
+		if sibling, found, err := host.RelatedNode(cur, browser.RelationNextSibling); err != nil {
+			return browser.NodeHandle{}, false, err
+		} else if found {
+			return sibling, true, nil
+		}
+		parent, found, err := host.RelatedNode(cur, browser.RelationParentNode)
+		if err != nil || !found {
+			return browser.NodeHandle{}, false, err
+		}
+		cur = parent
+	}
+	return browser.NodeHandle{}, false, nil
+}
+
+func (realm *Realm) treeWalkerParentNode(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	state, err := readTreeWalker(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	root, err := realm.unwrapNode(context, state.root)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	node, err := realm.unwrapNode(context, state.current)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	host, ok := realm.host.(browser.DOMElementHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose tree traversal")
+	}
+	for node != root {
+		parent, found, err := host.RelatedNode(node, browser.RelationParentNode)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if !found {
+			return memory.NullValue(), nil
+		}
+		node = parent
+		result, value, err := realm.treeWalkerFilterNode(context, host, state, node)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if result == nodeFilterAccept {
+			if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+				return memory.Value{}, err
+			}
+			return value, nil
+		}
+	}
+	return memory.NullValue(), nil
+}
+
+func (realm *Realm) treeWalkerTraverseChildren(context *browserruntime.TaskContext, this memory.Value, first bool) (memory.Value, error) {
 	state, err := readTreeWalker(context, this)
 	if err != nil {
 		return memory.Value{}, err
@@ -213,37 +326,343 @@ func (realm *Realm) treeWalkerNextNode(context *browserruntime.TaskContext, this
 	if !ok {
 		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose tree traversal")
 	}
+	childRel := browser.RelationFirstChild
+	siblingRel := browser.RelationNextSibling
+	if !first {
+		childRel = browser.RelationLastChild
+		siblingRel = browser.RelationPreviousSibling
+	}
+	node, found, err := host.RelatedNode(current, childRel)
+	if err != nil || !found {
+		return memory.NullValue(), err
+	}
 	for steps := 0; steps < 1_000_000; steps++ {
-		candidate, found, err := nextTreeWalkerCandidate(host, root, current)
+		result, value, err := realm.treeWalkerFilterNode(context, host, state, node)
 		if err != nil {
 			return memory.Value{}, err
 		}
-		if !found {
+		if result == nodeFilterAccept {
+			if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+				return memory.Value{}, err
+			}
+			return value, nil
+		}
+		if result == nodeFilterSkip {
+			if child, childFound, err := host.RelatedNode(node, childRel); err != nil {
+				return memory.Value{}, err
+			} else if childFound {
+				node = child
+				continue
+			}
+		}
+		for {
+			if sibling, sibFound, err := host.RelatedNode(node, siblingRel); err != nil {
+				return memory.Value{}, err
+			} else if sibFound {
+				node = sibling
+				break
+			}
+			parent, parentFound, err := host.RelatedNode(node, browser.RelationParentNode)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if !parentFound || parent == root || parent == current {
+				return memory.NullValue(), nil
+			}
+			node = parent
+		}
+	}
+	return memory.Value{}, fmt.Errorf("nativeengine: TreeWalker traversal limit exceeded")
+}
+
+func (realm *Realm) treeWalkerFirstChild(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	return realm.treeWalkerTraverseChildren(context, this, true)
+}
+
+func (realm *Realm) treeWalkerLastChild(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	return realm.treeWalkerTraverseChildren(context, this, false)
+}
+
+func (realm *Realm) treeWalkerTraverseSiblings(context *browserruntime.TaskContext, this memory.Value, next bool) (memory.Value, error) {
+	state, err := readTreeWalker(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	root, err := realm.unwrapNode(context, state.root)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	node, err := realm.unwrapNode(context, state.current)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if node == root {
+		return memory.NullValue(), nil
+	}
+	host, ok := realm.host.(browser.DOMElementHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose tree traversal")
+	}
+	siblingRel := browser.RelationNextSibling
+	childRel := browser.RelationFirstChild
+	if !next {
+		siblingRel = browser.RelationPreviousSibling
+		childRel = browser.RelationLastChild
+	}
+	for steps := 0; steps < 1_000_000; steps++ {
+		sibling, found, err := host.RelatedNode(node, siblingRel)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		for found {
+			node = sibling
+			result, value, err := realm.treeWalkerFilterNode(context, host, state, node)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if result == nodeFilterAccept {
+				if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+					return memory.Value{}, err
+				}
+				return value, nil
+			}
+			child, childFound, err := host.RelatedNode(node, childRel)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if result == nodeFilterReject || !childFound {
+				sibling, found, err = host.RelatedNode(node, siblingRel)
+				if err != nil {
+					return memory.Value{}, err
+				}
+			} else {
+				sibling = child
+				found = true
+			}
+		}
+		parent, parentFound, err := host.RelatedNode(node, browser.RelationParentNode)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if !parentFound || parent == root {
 			return memory.NullValue(), nil
 		}
-		current = candidate
-		metadata, err := host.NodeMetadata(candidate)
+		result, _, err := realm.treeWalkerFilterNode(context, host, state, parent)
 		if err != nil {
 			return memory.Value{}, err
 		}
-		if state.whatToShow&nodeFilterMask(metadata.Type) == 0 {
-			continue
+		if result == nodeFilterAccept {
+			return memory.NullValue(), nil
 		}
-		value, err := realm.wrappedNodeValue(context, candidate)
+		node = parent
+	}
+	return memory.Value{}, fmt.Errorf("nativeengine: TreeWalker traversal limit exceeded")
+}
+
+func (realm *Realm) treeWalkerPreviousSibling(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	return realm.treeWalkerTraverseSiblings(context, this, false)
+}
+
+func (realm *Realm) treeWalkerNextSibling(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	return realm.treeWalkerTraverseSiblings(context, this, true)
+}
+
+func (realm *Realm) treeWalkerPreviousNode(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	state, err := readTreeWalker(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	root, err := realm.unwrapNode(context, state.root)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	node, err := realm.unwrapNode(context, state.current)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	host, ok := realm.host.(browser.DOMElementHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose tree traversal")
+	}
+	for node != root {
+		sibling, found, err := host.RelatedNode(node, browser.RelationPreviousSibling)
 		if err != nil {
 			return memory.Value{}, err
 		}
-		accepted, err := realm.treeWalkerAcceptNode(context, state.filter, value)
+		for found {
+			node = sibling
+			result, value, err := realm.treeWalkerFilterNode(context, host, state, node)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			for result != nodeFilterReject {
+				lastChild, childFound, err := host.RelatedNode(node, browser.RelationLastChild)
+				if err != nil {
+					return memory.Value{}, err
+				}
+				if !childFound {
+					break
+				}
+				node = lastChild
+				result, value, err = realm.treeWalkerFilterNode(context, host, state, node)
+				if err != nil {
+					return memory.Value{}, err
+				}
+			}
+			if result == nodeFilterAccept {
+				if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+					return memory.Value{}, err
+				}
+				return value, nil
+			}
+			sibling, found, err = host.RelatedNode(node, browser.RelationPreviousSibling)
+			if err != nil {
+				return memory.Value{}, err
+			}
+		}
+		if node == root {
+			return memory.NullValue(), nil
+		}
+		parent, parentFound, err := host.RelatedNode(node, browser.RelationParentNode)
 		if err != nil {
 			return memory.Value{}, err
 		}
-		if !accepted {
-			continue
+		if !parentFound {
+			return memory.NullValue(), nil
 		}
-		if err := setHiddenProperty(context, this.Ref(), treeWalkerCurrentProperty, value); err != nil {
+		node = parent
+		result, value, err := realm.treeWalkerFilterNode(context, host, state, node)
+		if err != nil {
 			return memory.Value{}, err
 		}
-		return value, nil
+		if result == nodeFilterAccept {
+			if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+				return memory.Value{}, err
+			}
+			return value, nil
+		}
+	}
+	return memory.NullValue(), nil
+}
+
+func (realm *Realm) treeWalkerNextNode(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	state, err := readTreeWalker(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	root, err := realm.unwrapNode(context, state.root)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	node, err := realm.unwrapNode(context, state.current)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	host, ok := realm.host.(browser.DOMElementHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose tree traversal")
+	}
+	// If the current node was detached from the root subtree, resume at the
+	// recorded following node within root (if still connected to root).
+	if inRoot, err := treeNodeInSubtree(host, root, node); err != nil {
+		return memory.Value{}, err
+	} else if !inRoot {
+		followingVal, foundFollowing, followErr := hiddenProperty(context, this.Ref(), treeWalkerFollowingProperty)
+		if followErr != nil || !foundFollowing || !followingVal.IsRef() {
+			return memory.NullValue(), followErr
+		}
+		followingHandle, unwrapErr := realm.unwrapNode(context, followingVal)
+		if unwrapErr != nil {
+			return memory.NullValue(), nil
+		}
+		if stillInRoot, err := treeNodeInSubtree(host, root, followingHandle); err != nil || !stillInRoot {
+			return memory.NullValue(), err
+		}
+		result, value, err := realm.treeWalkerFilterNode(context, host, state, followingHandle)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if result == nodeFilterAccept {
+			if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, followingHandle, value); err != nil {
+				return memory.Value{}, err
+			}
+			return value, nil
+		}
+		node = followingHandle
+		if result == nodeFilterReject {
+			next, nextFound, err := nextFollowingOutsideSubtree(host, root, node)
+			if err != nil || !nextFound {
+				return memory.NullValue(), err
+			}
+			node = next
+			res2, val2, err := realm.treeWalkerFilterNode(context, host, state, node)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if res2 == nodeFilterAccept {
+				if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, val2); err != nil {
+					return memory.Value{}, err
+				}
+				return val2, nil
+			}
+		}
+	}
+	result := uint32(nodeFilterAccept)
+	for steps := 0; steps < 1_000_000; steps++ {
+		for result != nodeFilterReject {
+			firstChild, found, err := host.RelatedNode(node, browser.RelationFirstChild)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if !found {
+				break
+			}
+			node = firstChild
+			var value memory.Value
+			result, value, err = realm.treeWalkerFilterNode(context, host, state, node)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if result == nodeFilterAccept {
+				if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+					return memory.Value{}, err
+				}
+				return value, nil
+			}
+		}
+		temp := node
+		foundSibling := false
+		for temp != root {
+			if sibling, sibFound, err := host.RelatedNode(temp, browser.RelationNextSibling); err != nil {
+				return memory.Value{}, err
+			} else if sibFound {
+				node = sibling
+				foundSibling = true
+				break
+			}
+			parent, parentFound, err := host.RelatedNode(temp, browser.RelationParentNode)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			if !parentFound {
+				return memory.NullValue(), nil
+			}
+			temp = parent
+		}
+		if !foundSibling {
+			return memory.NullValue(), nil
+		}
+		var value memory.Value
+		result, value, err = realm.treeWalkerFilterNode(context, host, state, node)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if result == nodeFilterAccept {
+			if err := realm.treeWalkerSetCurrent(context, this.Ref(), host, root, node, value); err != nil {
+				return memory.Value{}, err
+			}
+			return value, nil
+		}
 	}
 	return memory.Value{}, fmt.Errorf("nativeengine: TreeWalker traversal limit exceeded")
 }
@@ -468,23 +887,47 @@ func nodeFilterMask(nodeType browser.DOMNodeType) uint32 {
 	}
 }
 
-func (realm *Realm) treeWalkerAcceptNode(context *browserruntime.TaskContext, filter, node memory.Value) (bool, error) {
+func (realm *Realm) treeWalkerFilterResult(context *browserruntime.TaskContext, filter, node memory.Value) (uint32, error) {
 	if filter.Kind() == memory.ValueNull || filter.Kind() == memory.ValueUndefined {
-		return true, nil
+		return nodeFilterAccept, nil
 	}
 	if !filter.IsRef() {
-		return false, fmt.Errorf("%w: TreeWalker filter is not callable", browserruntime.ErrOperandType)
+		return nodeFilterSkip, fmt.Errorf("%w: TreeWalker filter is not callable", browserruntime.ErrOperandType)
 	}
 	kind, err := context.HeapKind(filter.Ref())
 	if err != nil {
-		return false, err
+		return nodeFilterSkip, err
 	}
-	if kind != memory.HeapFunction {
-		return false, fmt.Errorf("%w: TreeWalker filter is not callable", browserruntime.ErrOperandType)
+	var fnRef memory.Ref
+	thisArg := memory.UndefinedValue()
+	if kind == memory.HeapFunction {
+		fnRef = filter.Ref()
+	} else {
+		acceptName, nameErr := context.NewString("acceptNode")
+		if nameErr != nil {
+			return nodeFilterSkip, nameErr
+		}
+		method, found, propErr := context.GetOwnProperty(filter.Ref(), acceptName)
+		if propErr != nil {
+			return nodeFilterSkip, propErr
+		}
+		if !found || !method.IsRef() {
+			return nodeFilterSkip, fmt.Errorf("%w: TreeWalker filter has no callable acceptNode", browserruntime.ErrOperandType)
+		}
+		fnRef = method.Ref()
+		thisArg = filter
 	}
-	result, err := realm.interpreter.CallWithoutCheckpoint(context, filter.Ref(), memory.UndefinedValue(), node)
+	result, err := realm.interpreter.CallWithoutCheckpoint(context, fnRef, thisArg, node)
 	if err != nil {
-		return false, err
+		return nodeFilterSkip, err
 	}
-	return result.Kind() == memory.ValueNumber && result.Number() == 1, nil
+	if result.Kind() != memory.ValueNumber {
+		return nodeFilterSkip, nil
+	}
+	return uint32(int64(result.Number())), nil
+}
+
+func (realm *Realm) treeWalkerAcceptNode(context *browserruntime.TaskContext, filter, node memory.Value) (bool, error) {
+	result, err := realm.treeWalkerFilterResult(context, filter, node)
+	return result == nodeFilterAccept, err
 }

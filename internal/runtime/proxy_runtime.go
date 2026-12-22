@@ -474,7 +474,11 @@ func (execution *execution) definePropertyValue(target memory.Value, name memory
 	if err != nil {
 		return false, err
 	}
-	descriptor, err := toPropertyDescriptor(execution, descriptorObj)
+	partial, err := parsePropertyDescriptor(execution, descriptorObj)
+	if err != nil {
+		return false, err
+	}
+	descriptor, err := resolvePropertyDescriptor(execution, object, name, partial)
 	if err != nil {
 		return false, err
 	}

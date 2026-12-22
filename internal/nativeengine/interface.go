@@ -116,6 +116,18 @@ func (realm *Realm) newDOMInterfaces(context *browserruntime.TaskContext, bindin
 	if err := add("HTMLCollection", realm.active.ObjectPrototype, &bindings.htmlCollectionPrototype); err != nil {
 		return nil, err
 	}
+	if err := add("NodeList", realm.active.ObjectPrototype, &bindings.nodeListPrototype); err != nil {
+		return nil, err
+	}
+	if err := add("DOMTokenList", realm.active.ObjectPrototype, &bindings.classListPrototype); err != nil {
+		return nil, err
+	}
+	if err := add("DOMStringMap", realm.active.ObjectPrototype, &bindings.datasetPrototype); err != nil {
+		return nil, err
+	}
+	if err := add("CSSStyleDeclaration", realm.active.ObjectPrototype, &bindings.stylePrototype); err != nil {
+		return nil, err
+	}
 	return interfaces, nil
 }
 

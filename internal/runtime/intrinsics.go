@@ -1478,8 +1478,8 @@ func builtinObjectDefineProperties(execution *execution, _ memory.Ref, _ memory.
 		return memory.Value{}, err
 	}
 	type pendingDescriptor struct {
-		name       memory.Ref
-		descriptor memory.Property
+		name    memory.Ref
+		partial partialPropertyDescriptor
 	}
 	pending := make([]pendingDescriptor, 0, len(keys))
 	for _, key := range keys {
@@ -1490,76 +1490,167 @@ func builtinObjectDefineProperties(execution *execution, _ memory.Ref, _ memory.
 		if !found {
 			continue
 		}
-		descriptor, err := toPropertyDescriptor(execution, value)
+		partial, err := parsePropertyDescriptor(execution, value)
 		if err != nil {
 			return memory.Value{}, err
 		}
-		pending = append(pending, pendingDescriptor{name: key, descriptor: descriptor})
+		pending = append(pending, pendingDescriptor{name: key, partial: partial})
 	}
 	for _, property := range pending {
-		if err := execution.context.DefineProperty(object, property.name, property.descriptor); err != nil {
+		descriptor, err := resolvePropertyDescriptor(execution, object, property.name, property.partial)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if err := execution.context.DefineProperty(object, property.name, descriptor); err != nil {
 			return memory.Value{}, err
 		}
 	}
 	return memory.RefValue(object), nil
 }
 
-func toPropertyDescriptor(execution *execution, value memory.Value) (memory.Property, error) {
+type partialPropertyDescriptor struct {
+	value           memory.Value
+	hasValue        bool
+	getter          memory.Value
+	hasGetter       bool
+	setter          memory.Value
+	hasSetter       bool
+	writable        bool
+	hasWritable     bool
+	enumerable      bool
+	hasEnumerable   bool
+	configurable    bool
+	hasConfigurable bool
+}
+
+func parsePropertyDescriptor(execution *execution, value memory.Value) (partialPropertyDescriptor, error) {
 	descriptorRef, err := requireObjectLike(execution.context, value, "property descriptor")
 	if err != nil {
-		return memory.Property{}, err
+		return partialPropertyDescriptor{}, err
 	}
-	value, hasValue, err := builtinRead(execution, descriptorRef, "value")
+	var out partialPropertyDescriptor
+	out.value, out.hasValue, err = builtinRead(execution, descriptorRef, "value")
 	if err != nil {
-		return memory.Property{}, err
+		return partialPropertyDescriptor{}, err
 	}
-	getter, hasGetter, err := builtinRead(execution, descriptorRef, "get")
+	out.getter, out.hasGetter, err = builtinRead(execution, descriptorRef, "get")
 	if err != nil {
-		return memory.Property{}, err
+		return partialPropertyDescriptor{}, err
 	}
-	setter, hasSetter, err := builtinRead(execution, descriptorRef, "set")
+	out.setter, out.hasSetter, err = builtinRead(execution, descriptorRef, "set")
 	if err != nil {
-		return memory.Property{}, err
+		return partialPropertyDescriptor{}, err
 	}
-	writable, err := builtinBool(execution, descriptorRef, "writable")
-	if err != nil {
-		return memory.Property{}, err
-	}
-	enumerable, err := builtinBool(execution, descriptorRef, "enumerable")
-	if err != nil {
-		return memory.Property{}, err
-	}
-	configurable, err := builtinBool(execution, descriptorRef, "configurable")
-	if err != nil {
-		return memory.Property{}, err
-	}
-	var descriptor memory.Property
-	if hasGetter || hasSetter {
-		if hasValue || writable {
-			return memory.Property{}, fmt.Errorf("%w: mixed data and accessor descriptor", ErrOperandType)
+	if raw, found, readErr := builtinRead(execution, descriptorRef, "writable"); readErr != nil {
+		return partialPropertyDescriptor{}, readErr
+	} else if found {
+		out.hasWritable = true
+		out.writable, err = valueTruthy(execution.context, raw)
+		if err != nil {
+			return partialPropertyDescriptor{}, err
 		}
-		if !hasGetter {
-			getter = memory.UndefinedValue()
-		} else if getter.Kind() != memory.ValueUndefined {
-			if _, err := requireCallable(execution.context, getter); err != nil {
-				return memory.Property{}, err
+	}
+	if raw, found, readErr := builtinRead(execution, descriptorRef, "enumerable"); readErr != nil {
+		return partialPropertyDescriptor{}, readErr
+	} else if found {
+		out.hasEnumerable = true
+		out.enumerable, err = valueTruthy(execution.context, raw)
+		if err != nil {
+			return partialPropertyDescriptor{}, err
+		}
+	}
+	if raw, found, readErr := builtinRead(execution, descriptorRef, "configurable"); readErr != nil {
+		return partialPropertyDescriptor{}, readErr
+	} else if found {
+		out.hasConfigurable = true
+		out.configurable, err = valueTruthy(execution.context, raw)
+		if err != nil {
+			return partialPropertyDescriptor{}, err
+		}
+	}
+	if out.hasGetter || out.hasSetter {
+		if out.hasValue || out.hasWritable {
+			return partialPropertyDescriptor{}, fmt.Errorf("%w: mixed data and accessor descriptor", ErrOperandType)
+		}
+		if out.hasGetter && out.getter.Kind() != memory.ValueUndefined {
+			if _, err := requireCallable(execution.context, out.getter); err != nil {
+				return partialPropertyDescriptor{}, err
 			}
 		}
-		if !hasSetter {
-			setter = memory.UndefinedValue()
-		} else if setter.Kind() != memory.ValueUndefined {
-			if _, err := requireCallable(execution.context, setter); err != nil {
-				return memory.Property{}, err
+		if out.hasSetter && out.setter.Kind() != memory.ValueUndefined {
+			if _, err := requireCallable(execution.context, out.setter); err != nil {
+				return partialPropertyDescriptor{}, err
 			}
 		}
-		descriptor = memory.AccessorProperty(getter, setter, enumerable, configurable)
-	} else {
-		if !hasValue {
-			value = memory.UndefinedValue()
-		}
-		descriptor = memory.DataProperty(value, writable, enumerable, configurable)
 	}
-	return descriptor, nil
+	return out, nil
+}
+
+func resolvePropertyDescriptor(execution *execution, object, name memory.Ref, partial partialPropertyDescriptor) (memory.Property, error) {
+	existing, found, err := execution.context.GetOwnPropertyDescriptor(object, name)
+	if err != nil {
+		return memory.Property{}, err
+	}
+	if !found {
+		if partial.hasGetter || partial.hasSetter {
+			getter := memory.UndefinedValue()
+			if partial.hasGetter {
+				getter = partial.getter
+			}
+			setter := memory.UndefinedValue()
+			if partial.hasSetter {
+				setter = partial.setter
+			}
+			return memory.AccessorProperty(getter, setter, partial.enumerable, partial.configurable), nil
+		}
+		val := memory.UndefinedValue()
+		if partial.hasValue {
+			val = partial.value
+		}
+		return memory.DataProperty(val, partial.writable, partial.enumerable, partial.configurable), nil
+	}
+	enumerable := existing.Enumerable
+	if partial.hasEnumerable {
+		enumerable = partial.enumerable
+	}
+	configurable := existing.Configurable
+	if partial.hasConfigurable {
+		configurable = partial.configurable
+	}
+	if !partial.hasGetter && !partial.hasSetter && !partial.hasValue && !partial.hasWritable {
+		if existing.Kind == memory.PropertyAccessor {
+			return memory.AccessorProperty(existing.Getter(), existing.Setter(), enumerable, configurable), nil
+		}
+		return memory.DataProperty(existing.Value(), existing.Writable, enumerable, configurable), nil
+	}
+	if partial.hasGetter || partial.hasSetter {
+		getter := memory.UndefinedValue()
+		setter := memory.UndefinedValue()
+		if existing.Kind == memory.PropertyAccessor {
+			getter = existing.Getter()
+			setter = existing.Setter()
+		}
+		if partial.hasGetter {
+			getter = partial.getter
+		}
+		if partial.hasSetter {
+			setter = partial.setter
+		}
+		return memory.AccessorProperty(getter, setter, enumerable, configurable), nil
+	}
+	val := memory.UndefinedValue()
+	writable := false
+	if existing.Kind == memory.PropertyData {
+		val = existing.Value()
+		writable = existing.Writable
+	}
+	if partial.hasValue {
+		val = partial.value
+	}
+	if partial.hasWritable {
+		writable = partial.writable
+	}
+	return memory.DataProperty(val, writable, enumerable, configurable), nil
 }
 
 func builtinObjectGetPrototypeOf(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {

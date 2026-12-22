@@ -85,9 +85,10 @@ type NativeFunction func(*TaskContext, memory.Value, []memory.Value) (memory.Val
 // Handled distinguishes an absent intercepted property from an Object that is
 // not owned by this interceptor. Heap payloads retain no Go callback pointer.
 type PropertyInterceptor struct {
-	Get    func(*TaskContext, memory.Ref, string) (value memory.Value, found, handled bool, err error)
-	Set    func(*TaskContext, memory.Ref, string, memory.Value) (handled bool, err error)
-	Delete func(*TaskContext, memory.Ref, string) (deleted, handled bool, err error)
+	Get     func(*TaskContext, memory.Ref, string) (value memory.Value, found, handled bool, err error)
+	Set     func(*TaskContext, memory.Ref, string, memory.Value) (handled bool, err error)
+	Delete  func(*TaskContext, memory.Ref, string) (deleted, handled bool, err error)
+	OwnKeys func(*TaskContext, memory.Ref) (keys []string, handled bool, err error)
 }
 
 type nativeFunction func(*execution, memory.Ref, memory.Function, memory.Value, []memory.Value) (memory.Value, error)

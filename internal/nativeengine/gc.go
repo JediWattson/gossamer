@@ -49,9 +49,11 @@ func (realm *Realm) CollectGarbage(lifetimes ...browser.NodeWrapperLifetimeHost)
 	}
 	var listenerLifetime browser.NodeEventListenerLifetimeHost
 	var observerLifetime browser.NodeObserverLifetimeHost
+	var connectedHost browser.NodeConnectedHost
 	if len(lifetimes) != 0 {
 		listenerLifetime, _ = lifetimes[0].(browser.NodeEventListenerLifetimeHost)
 		observerLifetime, _ = lifetimes[0].(browser.NodeObserverLifetimeHost)
+		connectedHost, _ = lifetimes[0].(browser.NodeConnectedHost)
 	}
 	var externalRoots []memory.Ref
 	if len(lifetimes) != 0 {
@@ -60,7 +62,7 @@ func (realm *Realm) CollectGarbage(lifetimes ...browser.NodeWrapperLifetimeHost)
 		}
 	}
 	realm.mutex.Lock()
-	handles, err := realm.collectGarbageLocked(len(lifetimes) != 0, listenerLifetime, observerLifetime, externalRoots)
+	handles, err := realm.collectGarbageLocked(len(lifetimes) != 0, listenerLifetime, observerLifetime, connectedHost, externalRoots)
 	realm.mutex.Unlock()
 	if err != nil {
 		return err
@@ -78,6 +80,7 @@ func (realm *Realm) collectGarbageLocked(
 	drainWrappers bool,
 	listenerLifetime browser.NodeEventListenerLifetimeHost,
 	observerLifetime browser.NodeObserverLifetimeHost,
+	connectedHost browser.NodeConnectedHost,
 	externalRoots []memory.Ref,
 ) ([]browser.NodeHandle, error) {
 	if realm.closed {
@@ -113,9 +116,12 @@ func (realm *Realm) collectGarbageLocked(
 	if err != nil {
 		return nil, err
 	}
-	listeners, err := realm.evacuateEventListenersLocked(store, owner, caches[0].entries)
+	listeners, connectedListenerRoots, err := realm.evacuateEventListenersLocked(store, owner, caches[0].entries, connectedHost)
 	if err != nil {
 		return nil, err
+	}
+	if len(connectedListenerRoots) != 0 {
+		externalRoots = append(append([]memory.Ref(nil), externalRoots...), connectedListenerRoots...)
 	}
 
 	_, collectErr := realm.runtime.CollectNativeRegionsWithOptionalRoots(realm.ownedRegionsLocked(), externalRoots, realm.persistent.Roots()...)
@@ -295,16 +301,18 @@ func (realm *Realm) restoreMutationObserversLocked(
 	return nil
 }
 
-func (realm *Realm) evacuateEventListenersLocked(store *memory.Store, owner ownership.OwnerID, wrappers []canonicalCacheEntry) ([]evacuatedEventListener, error) {
+func (realm *Realm) evacuateEventListenersLocked(store *memory.Store, owner ownership.OwnerID, wrappers []canonicalCacheEntry, connectedHost browser.NodeConnectedHost) ([]evacuatedEventListener, []memory.Ref, error) {
 	byTarget := make(map[eventTargetID]memory.Ref, len(wrappers))
 	for _, entry := range wrappers {
 		handle, err := parseNodeCacheKey(entry.key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		byTarget[nodeEventTarget(handle)] = entry.value
 	}
 	listeners := make([]evacuatedEventListener, 0)
+	var connectedRoots []memory.Ref
+	seenConnected := make(map[eventTargetID]struct{})
 	for key, registered := range realm.listeners {
 		if key.Target.Window {
 			// Window listeners live for the Realm and retain their callbacks.
@@ -312,23 +320,33 @@ func (realm *Realm) evacuateEventListenersLocked(store *memory.Store, owner owne
 		}
 		wrapper, found := byTarget[key.Target]
 		if !found {
-			return nil, fmt.Errorf("nativeengine: event target %#v lost its wrapper", key.Target)
+			return nil, nil, fmt.Errorf("nativeengine: event target %#v lost its wrapper", key.Target)
+		}
+		if connectedHost != nil {
+			if _, already := seenConnected[key.Target]; already {
+				continue
+			}
+			if connected, connErr := connectedHost.IsNodeConnected(key.Target.nodeHandle()); connErr == nil && connected {
+				seenConnected[key.Target] = struct{}{}
+				connectedRoots = append(connectedRoots, wrapper)
+				continue
+			}
 		}
 		for _, listener := range registered {
 			callbackKey := memory.NumberValue(float64(listener.Handle))
 			function, found, err := store.MapGet(owner, realm.persistentCallbackCache, callbackKey)
 			if err != nil || !found || !function.IsRef() {
-				return nil, errors.Join(err, fmt.Errorf("nativeengine: event listener %d lost its callback", listener.Handle))
+				return nil, nil, errors.Join(err, fmt.Errorf("nativeengine: event listener %d lost its callback", listener.Handle))
 			}
 			listeners = append(listeners, evacuatedEventListener{
 				key: key, listener: listener, wrapper: wrapper, function: function.Ref(),
 			})
 			if _, err := store.MapDelete(owner, realm.persistentCallbackCache, callbackKey); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
-	return listeners, nil
+	return listeners, connectedRoots, nil
 }
 
 func (realm *Realm) restoreEventListenersLocked(store *memory.Store, owner ownership.OwnerID, listeners []evacuatedEventListener, lifetime browser.NodeEventListenerLifetimeHost) error {

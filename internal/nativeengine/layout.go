@@ -2,12 +2,46 @@ package nativeengine
 
 import (
 	"fmt"
+	"strings"
+	"unicode"
 
 	"github.com/JediWattson/gossamer/internal/browser"
 	"github.com/JediWattson/gossamer/internal/dom"
 	browserruntime "github.com/JediWattson/gossamer/internal/runtime"
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
 )
+
+const computedStylePseudoProperty = "\x00gossamer.computed.pseudo"
+
+func validateComputedStylePseudo(pseudo string) bool {
+	if pseudo == "" {
+		return true
+	}
+	switch strings.ToLower(pseudo) {
+	case ":before", ":after", ":first-line", ":first-letter":
+		return true
+	}
+	if !strings.HasPrefix(pseudo, "::") || len(pseudo) <= 2 {
+		return false
+	}
+	ident := pseudo[2:]
+	switch strings.ToLower(ident) {
+	case "part", "slotted":
+		return false
+	}
+	for index, r := range ident {
+		if index == 0 {
+			if !(unicode.IsLetter(r) || r == '_' || r == '-') {
+				return false
+			}
+			continue
+		}
+		if !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func (realm *Realm) globalGetComputedStyle(context *browserruntime.TaskContext, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
 	handle, err := realm.unwrapNode(context, argument(arguments, 0))
@@ -28,8 +62,8 @@ func (realm *Realm) globalGetComputedStyle(context *browserruntime.TaskContext, 
 			return memory.Value{}, err
 		}
 	}
-	if pseudo != "" {
-		return memory.Value{}, fmt.Errorf("%w: computed pseudo-elements are not yet supported", browserruntime.ErrOperandType)
+	if !validateComputedStylePseudo(pseudo) {
+		return memory.Value{}, fmt.Errorf("%w: invalid pseudo-element %q", browserruntime.ErrOperandType, pseudo)
 	}
 	host, ok := realm.host.(browser.DOMComputedStyleHost)
 	if !ok {
@@ -40,34 +74,51 @@ func (realm *Realm) globalGetComputedStyle(context *browserruntime.TaskContext, 
 	}
 	ref, err := realm.newHostWrapperLocked(context, memory.HostObject{
 		Class: hostClassComputedStyle, Scope: uint64(handle.Document), Identity: uint64(handle.Node),
-	}, realm.bindings.computedStylePrototype)
+	}, realm.bindings.stylePrototype)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	if err := defineData(context, ref, hostFacadeOwnerProperty, argument(arguments, 0), false, false, false); err != nil {
 		return memory.Value{}, err
 	}
+	if pseudo != "" {
+		pseudoValue, strErr := newString(context, pseudo)
+		if strErr != nil {
+			return memory.Value{}, strErr
+		}
+		if err := defineData(context, ref, computedStylePseudoProperty, pseudoValue, false, false, false); err != nil {
+			return memory.Value{}, err
+		}
+	}
 	return memory.RefValue(ref), nil
 }
 
+func (realm *Realm) computedStylePseudo(context *browserruntime.TaskContext, object memory.Ref) (string, error) {
+	value, found, err := ownValue(context, object, computedStylePseudoProperty)
+	if err != nil || !found || !value.IsRef() {
+		return "", err
+	}
+	return context.DerefString(value.Ref())
+}
+
 func (realm *Realm) computedStyleCSSText(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
-	if _, _, err := realm.computedStyleOperands(context, this); err != nil {
+	if _, _, _, err := realm.computedStyleOperands(context, this); err != nil {
 		return memory.Value{}, err
 	}
 	return newString(context, "")
 }
 
 func (realm *Realm) computedStyleLength(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
-	handle, host, err := realm.computedStyleOperands(context, this)
+	handle, pseudo, host, err := realm.computedStyleOperands(context, this)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	names, err := host.ComputedStylePropertyNames(handle, "")
+	names, err := host.ComputedStylePropertyNames(handle, pseudo)
 	return memory.NumberValue(float64(len(names))), err
 }
 
 func (realm *Realm) computedStyleGetPropertyValue(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
-	handle, host, err := realm.computedStyleOperands(context, this)
+	handle, pseudo, host, err := realm.computedStyleOperands(context, this)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -75,7 +126,7 @@ func (realm *Realm) computedStyleGetPropertyValue(context *browserruntime.TaskCo
 	if err != nil {
 		return memory.Value{}, err
 	}
-	value, _, err := host.ComputedStyleProperty(handle, "", name)
+	value, _, err := host.ComputedStyleProperty(handle, pseudo, name)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -83,14 +134,14 @@ func (realm *Realm) computedStyleGetPropertyValue(context *browserruntime.TaskCo
 }
 
 func (realm *Realm) computedStyleGetPropertyPriority(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
-	if _, _, err := realm.computedStyleOperands(context, this); err != nil {
+	if _, _, _, err := realm.computedStyleOperands(context, this); err != nil {
 		return memory.Value{}, err
 	}
 	return newString(context, "")
 }
 
 func (realm *Realm) computedStyleItem(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
-	handle, host, err := realm.computedStyleOperands(context, this)
+	handle, pseudo, host, err := realm.computedStyleOperands(context, this)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -98,7 +149,7 @@ func (realm *Realm) computedStyleItem(context *browserruntime.TaskContext, this 
 	if err != nil {
 		return memory.Value{}, err
 	}
-	names, err := host.ComputedStylePropertyNames(handle, "")
+	names, err := host.ComputedStylePropertyNames(handle, pseudo)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -108,19 +159,23 @@ func (realm *Realm) computedStyleItem(context *browserruntime.TaskContext, this 
 	return newString(context, names[index])
 }
 
-func (realm *Realm) computedStyleOperands(context *browserruntime.TaskContext, this memory.Value) (browser.NodeHandle, browser.DOMComputedStyleHost, error) {
+func (realm *Realm) computedStyleOperands(context *browserruntime.TaskContext, this memory.Value) (browser.NodeHandle, string, browser.DOMComputedStyleHost, error) {
 	if !this.IsRef() {
-		return browser.NodeHandle{}, nil, fmt.Errorf("%w: invalid computed style receiver", browserruntime.ErrOperandType)
+		return browser.NodeHandle{}, "", nil, fmt.Errorf("%w: invalid computed style receiver", browserruntime.ErrOperandType)
 	}
 	record, facade, err := realm.facadeRecord(context, this.Ref())
 	if err != nil || !facade || record.Class != hostClassComputedStyle {
-		return browser.NodeHandle{}, nil, fmt.Errorf("%w: invalid computed style receiver", browserruntime.ErrOperandType)
+		return browser.NodeHandle{}, "", nil, fmt.Errorf("%w: invalid computed style receiver", browserruntime.ErrOperandType)
 	}
 	host, ok := realm.host.(browser.DOMComputedStyleHost)
 	if !ok {
-		return browser.NodeHandle{}, nil, fmt.Errorf("nativeengine: browser host does not expose computed style")
+		return browser.NodeHandle{}, "", nil, fmt.Errorf("nativeengine: browser host does not expose computed style")
 	}
-	return browser.NodeHandle{Document: browser.DocumentGeneration(record.Scope), Node: dom.NodeID(record.Identity)}, host, nil
+	pseudo, err := realm.computedStylePseudo(context, this.Ref())
+	if err != nil {
+		return browser.NodeHandle{}, "", nil, err
+	}
+	return browser.NodeHandle{Document: browser.DocumentGeneration(record.Scope), Node: dom.NodeID(record.Identity)}, pseudo, host, nil
 }
 
 func (realm *Realm) elementGetBoundingClientRect(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
@@ -135,17 +190,27 @@ func (realm *Realm) elementGetBoundingClientRect(context *browserruntime.TaskCon
 	return realm.newDOMRect(context, geometry.Rect)
 }
 
-func (realm *Realm) elementGetClientRects(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
-	value, err := realm.elementGetBoundingClientRect(context, this, arguments)
+func (realm *Realm) elementGetClientRects(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	handle, host, err := realm.geometryOperands(context, this)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	array, err := context.NewArray(1)
+	geometry, err := host.ElementGeometry(handle)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	if err := context.SetArrayElement(array, 0, value); err != nil {
+	array, err := context.NewArray(uint32(len(geometry.ClientRects)))
+	if err != nil {
 		return memory.Value{}, err
+	}
+	for index, rect := range geometry.ClientRects {
+		value, err := realm.newDOMRect(context, rect)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if err := context.SetArrayElement(array, uint32(index), value); err != nil {
+			return memory.Value{}, err
+		}
 	}
 	return memory.RefValue(array), nil
 }

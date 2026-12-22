@@ -250,6 +250,14 @@ func (store *Store) NewRegion(owner ownership.OwnerID) (RegionID, error) {
 // task in disposable storage while retaining authority to read and mutate its
 // persistent private graph.
 func (store *Store) NewRegionWithLifetime(owner ownership.OwnerID, lifetime ownership.OwnerKind) (RegionID, error) {
+	return store.NewScopedRegionWithLifetime(owner, lifetime, 0)
+}
+
+// NewScopedRegionWithLifetime creates a shorter-lived private region whose
+// canonical shape/layout key reuse is restricted to canonicalParent (when
+// non-zero), preventing sibling realms that share an owner from borrowing
+// property or binding key refs across independently destroyable regions.
+func (store *Store) NewScopedRegionWithLifetime(owner ownership.OwnerID, lifetime ownership.OwnerKind, canonicalParent RegionID) (RegionID, error) {
 	if store == nil {
 		return 0, fmt.Errorf("memory: nil store")
 	}
@@ -270,11 +278,12 @@ func (store *Store) NewRegionWithLifetime(owner ownership.OwnerID, lifetime owne
 	}
 	store.nextRegion++
 	region := &Region{
-		ID:       store.nextRegion,
-		Owner:    owner,
-		Lifetime: lifetime,
-		State:    stateForOwner(owner),
-		claim:    claim,
+		ID:              store.nextRegion,
+		Owner:           owner,
+		Lifetime:        lifetime,
+		State:           stateForOwner(owner),
+		claim:           claim,
+		canonicalParent: canonicalParent,
 	}
 	store.regions[region.ID] = region
 	if err := store.attachOwnerRegionLocked(owner, region.ID); err != nil {

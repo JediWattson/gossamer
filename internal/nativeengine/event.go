@@ -23,6 +23,8 @@ const (
 	nativeKeyboardEventConstructor
 	nativeKeyboardEventGetModifierState
 	nativeEventComposedPath
+	nativeInputEventConstructor
+	nativeCompositionEventConstructor
 )
 
 const eventBrandProperty = "\x00gossamer.event"
@@ -186,6 +188,85 @@ func (realm *Realm) keyboardEventConstructor(context *browserruntime.TaskContext
 		}
 	}
 	return memory.UndefinedValue(), nil
+}
+
+func (realm *Realm) inputEventConstructor(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if _, err := realm.initializeConstructedEvent(context, this, arguments, false); err != nil {
+		return memory.Value{}, err
+	}
+	init := argument(arguments, 1)
+	dataVal := memory.NullValue()
+	inputType := ""
+	isComposing := false
+	if init.IsRef() {
+		if candidate, found, err := ownProperty(context, init.Ref(), "data"); err != nil {
+			return memory.Value{}, err
+		} else if found && candidate.Kind() != memory.ValueNull && candidate.Kind() != memory.ValueUndefined {
+			text, strErr := valueString(context, candidate)
+			if strErr != nil {
+				return memory.Value{}, strErr
+			}
+			dataVal, strErr = newString(context, text)
+			if strErr != nil {
+				return memory.Value{}, strErr
+			}
+		}
+		if candidate, found, err := ownProperty(context, init.Ref(), "inputType"); err != nil {
+			return memory.Value{}, err
+		} else if found && candidate.Kind() != memory.ValueUndefined {
+			text, strErr := valueString(context, candidate)
+			if strErr != nil {
+				return memory.Value{}, strErr
+			}
+			inputType = text
+		}
+		if candidate, found, err := ownProperty(context, init.Ref(), "isComposing"); err != nil {
+			return memory.Value{}, err
+		} else if found {
+			isComposing = truthy(candidate)
+		}
+	}
+	inputTypeVal, err := newString(context, inputType)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	for _, prop := range []struct {
+		name  string
+		value memory.Value
+	}{
+		{"data", dataVal},
+		{"inputType", inputTypeVal},
+		{"isComposing", memory.BoolValue(isComposing)},
+	} {
+		if err := defineData(context, this.Ref(), prop.name, prop.value, true, true, true); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return memory.UndefinedValue(), nil
+}
+
+func (realm *Realm) compositionEventConstructor(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if _, err := realm.initializeConstructedEvent(context, this, arguments, false); err != nil {
+		return memory.Value{}, err
+	}
+	init := argument(arguments, 1)
+	data := ""
+	if init.IsRef() {
+		if candidate, found, err := ownProperty(context, init.Ref(), "data"); err != nil {
+			return memory.Value{}, err
+		} else if found && candidate.Kind() != memory.ValueUndefined {
+			text, strErr := valueString(context, candidate)
+			if strErr != nil {
+				return memory.Value{}, strErr
+			}
+			data = text
+		}
+	}
+	dataVal, err := newString(context, data)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	return memory.UndefinedValue(), defineData(context, this.Ref(), "data", dataVal, true, true, true)
 }
 
 func (realm *Realm) keyboardEventGetModifierState(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
@@ -822,7 +903,22 @@ func (realm *Realm) newInputEvent(context *browserruntime.TaskContext, input bro
 	if err != nil {
 		return memory.Ref{}, err
 	}
-	if err := context.SetPrototype(event, memory.RefValue(realm.bindings.eventPrototype)); err != nil {
+	prototype := realm.bindings.eventPrototype
+	switch input.Type {
+	case browser.InputBeforeInput, browser.InputInput:
+		if realm.bindings.inputEventPrototype != (memory.Ref{}) {
+			prototype = realm.bindings.inputEventPrototype
+		}
+	case browser.InputCompositionStart, browser.InputCompositionUpdate, browser.InputCompositionEnd:
+		if realm.bindings.compositionEventPrototype != (memory.Ref{}) {
+			prototype = realm.bindings.compositionEventPrototype
+		}
+	case browser.InputKeyDown, browser.InputKeyUp:
+		if realm.bindings.keyboardEventPrototype != (memory.Ref{}) {
+			prototype = realm.bindings.keyboardEventPrototype
+		}
+	}
+	if err := context.SetPrototype(event, memory.RefValue(prototype)); err != nil {
 		return memory.Ref{}, err
 	}
 	target := memory.RefValue(realm.bindings.window)
@@ -988,7 +1084,7 @@ func setDataValue(context *browserruntime.TaskContext, object memory.Ref, name s
 func inputEventBubbles(eventType browser.InputEventType) bool {
 	switch eventType {
 	case browser.InputPointerEnter, browser.InputPointerLeave, browser.InputFocus, browser.InputBlur, browser.InputScroll,
-		browser.InputResize, browser.InputLoad, browser.InputError,
+		browser.InputResize, browser.InputLoad, browser.InputError, browser.InputInvalid,
 		browser.InputPopState, browser.InputHashChange, browser.InputBeforeUnload,
 		browser.InputPageHide, browser.InputUnload, browser.InputPageShow:
 		return false

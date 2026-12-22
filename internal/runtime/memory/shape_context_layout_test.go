@@ -300,6 +300,87 @@ func TestShapesAndContextLayoutsStayBoundedAcrossTaskRegionsAndDistinctStringRef
 	}
 }
 
+func TestScopedScratchRegionDoesNotBorrowSiblingRealmKeys(t *testing.T) {
+	t.Parallel()
+
+	store := NewStore(nil)
+	defer store.Close()
+	owner := lookupTestOwner(3004)
+	realmA := lookupTestRegion(t, store, owner)
+	realmB := lookupTestRegion(t, store, owner)
+
+	aKey, err := store.AllocString(owner, realmA, "\x00gossamer.host.record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aObj, err := store.AllocObject(owner, realmA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetProperty(owner, aObj, aKey, NumberValue(1)); err != nil {
+		t.Fatal(err)
+	}
+	aCtx, err := store.AllocContext(owner, realmA, NullValue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeclareBinding(owner, aCtx, aKey, true); err != nil {
+		t.Fatal(err)
+	}
+
+	scratchB, err := store.NewScopedRegionWithLifetime(owner, ownership.OwnerTask, realmB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bKey, err := store.AllocString(owner, scratchB, "\x00gossamer.host.record")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bObj, err := store.AllocObject(owner, scratchB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetProperty(owner, bObj, bKey, NumberValue(2)); err != nil {
+		t.Fatal(err)
+	}
+	bCtx, err := store.AllocContext(owner, scratchB, NullValue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeclareBinding(owner, bCtx, bKey, true); err != nil {
+		t.Fatal(err)
+	}
+	bHolder, err := store.AllocObject(owner, realmB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bFieldObj, _ := store.AllocString(owner, realmB, "obj")
+	bFieldCtx, _ := store.AllocString(owner, realmB, "ctx")
+	if err := store.SetProperty(owner, bHolder, bFieldObj, RefValue(bObj)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetProperty(owner, bHolder, bFieldCtx, RefValue(bCtx)); err != nil {
+		t.Fatal(err)
+	}
+	promotedB, _, err := store.PromoteEscapesRegion(owner, scratchB)
+	if err != nil {
+		t.Fatalf("PromoteEscapesRegion: %v", err)
+	}
+	if err := store.DestroyRegion(owner, scratchB); err != nil {
+		t.Fatalf("DestroyRegion(scratchB): %v", err)
+	}
+
+	if err := store.DestroyRegions(owner, realmA); err != nil {
+		t.Fatalf("DestroyRegions(realmA) failed with sibling reference: %v", err)
+	}
+	if err := store.DestroyRegions(owner, realmB, promotedB); err != nil {
+		t.Fatalf("DestroyRegions(realmB, promotedB): %v", err)
+	}
+	if err := store.CheckInvariants(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func BenchmarkProfileObjectArrayMemoryFootprint(b *testing.B) {
 	const count = 25000
 	for iteration := 0; iteration < b.N; iteration++ {

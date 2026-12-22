@@ -124,7 +124,8 @@ func (store *Store) canonicalBindingNameForTransitionLocked(owner ownership.Owne
 	if fallbackName.Region == targetRegion.ID &&
 		candRegion.State == RegionPrivate &&
 		candRegion.Owner == owner &&
-		candRegion.Lifetime > targetRegion.Lifetime {
+		candRegion.Lifetime > targetRegion.Lifetime &&
+		(targetRegion.canonicalParent == 0 || candRegion.ID == targetRegion.canonicalParent) {
 		return candName
 	}
 	return fallbackName

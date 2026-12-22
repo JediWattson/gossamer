@@ -121,8 +121,9 @@ type Region struct {
 	State    RegionState
 	Slots    []Slot
 
-	claim ownership.RegionID
-	free  []uint32
+	claim           ownership.RegionID
+	canonicalParent RegionID
+	free            []uint32
 }
 
 // RegionMetadata is the allocation-free ownership/state view used by hot

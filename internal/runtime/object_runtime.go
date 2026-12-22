@@ -642,6 +642,27 @@ func ownStringPropertyKeys(execution *execution, value memory.Value, includeNonE
 			keys = append(keys, property.Name)
 		}
 	}
+	if kind == memory.HeapObject {
+		for _, interceptor := range execution.interpreter.propertyInterceptors() {
+			if interceptor.OwnKeys == nil {
+				continue
+			}
+			extra, handled, interceptErr := interceptor.OwnKeys(execution.context, value.Ref())
+			if interceptErr != nil {
+				return nil, interceptErr
+			}
+			if handled {
+				for _, name := range extra {
+					keyRef, keyErr := execution.context.NewString(name)
+					if keyErr != nil {
+						return nil, keyErr
+					}
+					keys = append(keys, keyRef)
+				}
+				break
+			}
+		}
+	}
 	return keys, nil
 }
 

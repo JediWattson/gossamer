@@ -628,7 +628,7 @@ func (realm *Realm) beginTaskLocked(task *browserruntime.TaskContext) (*browserr
 		return task, nil
 	}
 
-	scratchRegion, err := task.Realm.Store().NewRegionWithLifetime(realm.runtime.Owner(), ownership.OwnerTask)
+	scratchRegion, err := task.Realm.Store().NewScopedRegionWithLifetime(realm.runtime.Owner(), ownership.OwnerTask, realm.persistentRegion)
 	if err != nil {
 		return nil, err
 	}

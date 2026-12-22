@@ -459,6 +459,14 @@ type NodeEventListenerLifetimeHost interface {
 	ReleaseNodeEventTarget(NodeHandle) error
 }
 
+// NodeConnectedHost lets an engine check whether a native node handle is
+// currently connected to the live document tree during garbage collection so
+// event listeners on connected DOM nodes stay rooted without requiring a
+// separate JavaScript variable reference to their wrapper.
+type NodeConnectedHost interface {
+	IsNodeConnected(NodeHandle) (bool, error)
+}
+
 // NodeObserverLifetimeHost lets an engine publish native observer target
 // registrations independently from weak wrappers and event listener roots.
 type NodeObserverLifetimeHost interface {

@@ -217,6 +217,13 @@ const (
 	nativeDocumentStyleSheets
 	nativeDocumentTitleGet
 	nativeDocumentTitleSet
+	nativeDocumentAdoptNode
+	nativeClassListReplace
+	nativeClassListKeys
+	nativeClassListValues
+	nativeClassListEntries
+	nativeClassListForEach
+	nativeNodeListItem
 )
 
 const (
@@ -229,6 +236,7 @@ const (
 	hostClassMutationObserver
 	hostClassFormElements
 	hostClassSelectOptions
+	hostClassChildrenCollection
 	hostClassLocation
 	hostClassResizeObserver
 	hostClassIntersectionObserver
@@ -263,6 +271,10 @@ const (
 	bindingImageDataPrototype              = "\x00gossamer.image-data.prototype"
 	bindingImageDataConstructor            = "\x00gossamer.image-data.constructor"
 	bindingHTMLCollectionPrototype         = "\x00gossamer.html-collection.prototype"
+	bindingNodeListPrototype               = "\x00gossamer.node-list.prototype"
+	bindingInputEventPrototype             = "\x00gossamer.input-event.prototype"
+	bindingCompositionEventPrototype       = "\x00gossamer.composition-event.prototype"
+	bindingKeyboardEventPrototype          = "\x00gossamer.keyboard-event.prototype"
 	bindingTemplatePrototype               = "\x00gossamer.template.prototype"
 	bindingTextPrototype                   = "\x00gossamer.text.prototype"
 	bindingFragmentPrototype               = "\x00gossamer.fragment.prototype"
@@ -355,6 +367,10 @@ type browserBindings struct {
 	imageDataPrototype              memory.Ref
 	imageDataConstructor            memory.Ref
 	htmlCollectionPrototype         memory.Ref
+	nodeListPrototype               memory.Ref
+	inputEventPrototype             memory.Ref
+	compositionEventPrototype       memory.Ref
+	keyboardEventPrototype          memory.Ref
 	templatePrototype               memory.Ref
 	textPrototype                   memory.Ref
 	fragmentPrototype               memory.Ref
@@ -382,6 +398,8 @@ type browserBindings struct {
 	domExceptionConstructor         memory.Ref
 	urlSearchParamsPrototype        memory.Ref
 	urlSearchParamsConstructor      memory.Ref
+	formDataPrototype               memory.Ref
+	formDataConstructor             memory.Ref
 	urlPrototype                    memory.Ref
 	urlConstructor                  memory.Ref
 	textEncoderPrototype            memory.Ref
@@ -527,8 +545,14 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeClassListRemove, realm.classListRemove},
 		{nativeClassListContains, realm.classListContains},
 		{nativeClassListToggle, realm.classListToggle},
+		{nativeClassListReplace, realm.classListReplace},
+		{nativeClassListKeys, realm.classListIteratorMethod("keys")},
+		{nativeClassListValues, realm.classListIteratorMethod("values")},
+		{nativeClassListEntries, realm.classListIteratorMethod("entries")},
+		{nativeClassListForEach, realm.classListIteratorMethod("forEach")},
 		{nativeClassListItem, realm.classListItem},
 		{nativeClassListToString, realm.classListToString},
+		{nativeNodeListItem, realm.nodeListItem},
 		{nativeStyleCSSTextGet, realm.styleCSSTextGet},
 		{nativeStyleCSSTextSet, realm.styleCSSTextSet},
 		{nativeStyleLength, realm.styleLength},
@@ -636,6 +660,7 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeDOMRectToJSON, realm.domRectToJSON},
 		{nativeDOMInterfaceConstructor, realm.domInterfaceConstructor},
 		{nativeDocumentImportNode, realm.documentImportNode},
+		{nativeDocumentAdoptNode, realm.documentAdoptNode},
 		{nativeNodeRemove, realm.nodeRemove},
 		{nativeTemplateContent, realm.templateContent},
 		{nativeGlobalSetTimeout, realm.globalSetTimeout},
@@ -658,6 +683,12 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeTreeWalkerFilter, realm.treeWalkerFilter},
 		{nativeTreeWalkerCurrentNodeGet, realm.treeWalkerCurrentNodeGet},
 		{nativeTreeWalkerCurrentNodeSet, realm.treeWalkerCurrentNodeSet},
+		{nativeTreeWalkerParentNode, realm.treeWalkerParentNode},
+		{nativeTreeWalkerFirstChild, realm.treeWalkerFirstChild},
+		{nativeTreeWalkerLastChild, realm.treeWalkerLastChild},
+		{nativeTreeWalkerPreviousSibling, realm.treeWalkerPreviousSibling},
+		{nativeTreeWalkerNextSibling, realm.treeWalkerNextSibling},
+		{nativeTreeWalkerPreviousNode, realm.treeWalkerPreviousNode},
 		{nativeTreeWalkerNextNode, realm.treeWalkerNextNode},
 		{nativeDocumentCreateNodeIterator, realm.documentCreateNodeIterator},
 		{nativeNodeIteratorRoot, realm.nodeIteratorRoot},
@@ -687,6 +718,8 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeEventConstructor, realm.eventConstructor},
 		{nativeCustomEventConstructor, realm.customEventConstructor},
 		{nativeKeyboardEventConstructor, realm.keyboardEventConstructor},
+		{nativeInputEventConstructor, realm.inputEventConstructor},
+		{nativeCompositionEventConstructor, realm.compositionEventConstructor},
 		{nativeKeyboardEventGetModifierState, realm.keyboardEventGetModifierState},
 		{nativeEventPreventDefault, realm.eventPreventDefault},
 		{nativeEventStopPropagation, realm.eventStopPropagation},
@@ -890,6 +923,21 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeHTMLCollectionItem, realm.htmlCollectionItem},
 		{nativeHTMLCollectionNamedItem, realm.htmlCollectionNamedItem},
 		{nativeHTMLFormElementReset, realm.htmlFormReset},
+		{nativeHTMLFormElementCheckValidity, realm.htmlFormCheckValidity},
+		{nativeHTMLFormElementReportValidity, realm.htmlFormCheckValidity},
+		{nativeHTMLFormElementSubmit, realm.htmlFormSubmit},
+		{nativeHTMLFormElementRequestSubmit, realm.htmlFormRequestSubmit},
+		{nativeFormDataConstructor, realm.formDataConstructor},
+		{nativeFormDataAppend, realm.formDataAppend},
+		{nativeFormDataDelete, realm.formDataDelete},
+		{nativeFormDataGet, realm.formDataGet},
+		{nativeFormDataGetAll, realm.formDataGetAll},
+		{nativeFormDataHas, realm.formDataHas},
+		{nativeFormDataSet, realm.formDataSet},
+		{nativeFormDataKeys, realm.formDataKeys},
+		{nativeFormDataValues, realm.formDataValues},
+		{nativeFormDataEntries, realm.formDataEntries},
+		{nativeFormDataForEach, realm.formDataForEach},
 		{nativeElementDefaultCheckedGet, realm.elementReflectedBoolean("checked", false)},
 		{nativeElementDefaultCheckedSet, realm.elementReflectedBoolean("checked", true)},
 		{nativeElementDefaultSelectedGet, realm.elementReflectedBoolean("selected", false)},
@@ -917,7 +965,7 @@ func (realm *Realm) installBrowserNatives() error {
 		}
 	}
 	return realm.interpreter.RegisterPropertyInterceptor(browserruntime.PropertyInterceptor{
-		Get: realm.facadePropertyGet, Set: realm.facadePropertySet, Delete: realm.facadePropertyDelete,
+		Get: realm.facadePropertyGet, Set: realm.facadePropertySet, Delete: realm.facadePropertyDelete, OwnKeys: realm.facadeOwnKeys,
 	})
 }
 
@@ -963,6 +1011,10 @@ func (realm *Realm) prepareBrowserBindingsLocked(context *browserruntime.TaskCon
 			{bindingImageDataPrototype, &bindings.imageDataPrototype},
 			{bindingImageDataConstructor, &bindings.imageDataConstructor},
 			{bindingHTMLCollectionPrototype, &bindings.htmlCollectionPrototype},
+			{bindingNodeListPrototype, &bindings.nodeListPrototype},
+			{bindingInputEventPrototype, &bindings.inputEventPrototype},
+			{bindingCompositionEventPrototype, &bindings.compositionEventPrototype},
+			{bindingKeyboardEventPrototype, &bindings.keyboardEventPrototype},
 			{bindingTemplatePrototype, &bindings.templatePrototype},
 			{bindingTextPrototype, &bindings.textPrototype},
 			{bindingFragmentPrototype, &bindings.fragmentPrototype},
@@ -990,6 +1042,8 @@ func (realm *Realm) prepareBrowserBindingsLocked(context *browserruntime.TaskCon
 			{bindingDOMExceptionConstructor, &bindings.domExceptionConstructor},
 			{bindingURLSearchParamsPrototype, &bindings.urlSearchParamsPrototype},
 			{bindingURLSearchParamsConstructor, &bindings.urlSearchParamsConstructor},
+			{bindingFormDataPrototype, &bindings.formDataPrototype},
+			{bindingFormDataConstructor, &bindings.formDataConstructor},
 			{bindingURLPrototype, &bindings.urlPrototype},
 			{bindingURLConstructor, &bindings.urlConstructor},
 			{bindingTextEncoderPrototype, &bindings.textEncoderPrototype},
@@ -1056,9 +1110,6 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	bindings := &browserBindings{}
 	for _, destination := range []*memory.Ref{
 		&bindings.windowPrototype,
-		&bindings.classListPrototype,
-		&bindings.datasetPrototype,
-		&bindings.stylePrototype,
 		&bindings.computedStylePrototype,
 	} {
 		*destination, err = context.NewHeapObject()
@@ -1111,6 +1162,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err != nil {
 		return err
 	}
+	bindings.keyboardEventPrototype = keyboardEventPrototype
 	getModifierState, err := realm.newNativeFunction(context, "getModifierState", 1, nativeKeyboardEventGetModifierState)
 	if err != nil {
 		return err
@@ -1118,6 +1170,16 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err := defineData(context, keyboardEventPrototype, "getModifierState", memory.RefValue(getModifierState), true, false, true); err != nil {
 		return err
 	}
+	inputEventConstructor, inputEventPrototype, err := realm.newEventConstructor(context, "InputEvent", nativeInputEventConstructor, eventPrototype)
+	if err != nil {
+		return err
+	}
+	bindings.inputEventPrototype = inputEventPrototype
+	compositionEventConstructor, compositionEventPrototype, err := realm.newEventConstructor(context, "CompositionEvent", nativeCompositionEventConstructor, eventPrototype)
+	if err != nil {
+		return err
+	}
+	bindings.compositionEventPrototype = compositionEventPrototype
 	bindings.wrapperCache, err = context.NewMap()
 	if err != nil {
 		return err
@@ -1183,6 +1245,10 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		return err
 	}
 	bindings.urlSearchParamsConstructor, bindings.urlSearchParamsPrototype, err = realm.newURLSearchParamsConstructor(context)
+	if err != nil {
+		return err
+	}
+	bindings.formDataConstructor, bindings.formDataPrototype, err = realm.newFormDataConstructor(context)
 	if err != nil {
 		return err
 	}
@@ -1481,6 +1547,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"NodeFilter", memory.RefValue(bindings.nodeFilter)},
 		{bindingDOMException, memory.RefValue(bindings.domExceptionConstructor)},
 		{"URLSearchParams", memory.RefValue(bindings.urlSearchParamsConstructor)},
+		{"FormData", memory.RefValue(bindings.formDataConstructor)},
 		{"URL", memory.RefValue(bindings.urlConstructor)},
 		{"TextEncoder", memory.RefValue(bindings.textEncoderConstructor)},
 		{"TextDecoder", memory.RefValue(bindings.textDecoderConstructor)},
@@ -1489,6 +1556,8 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"Event", memory.RefValue(eventConstructor)},
 		{"CustomEvent", memory.RefValue(customEventConstructor)},
 		{"KeyboardEvent", memory.RefValue(keyboardEventConstructor)},
+		{"InputEvent", memory.RefValue(inputEventConstructor)},
+		{"CompositionEvent", memory.RefValue(compositionEventConstructor)},
 		{"getComputedStyle", memory.RefValue(getComputedStyle)},
 		{"getSelection", memory.RefValue(getSelection)},
 		{"Range", memory.RefValue(rangeConstructor)},
@@ -1548,6 +1617,10 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{bindingImageDataPrototype, bindings.imageDataPrototype, false},
 		{bindingImageDataConstructor, bindings.imageDataConstructor, false},
 		{bindingHTMLCollectionPrototype, bindings.htmlCollectionPrototype, false},
+		{bindingNodeListPrototype, bindings.nodeListPrototype, false},
+		{bindingInputEventPrototype, bindings.inputEventPrototype, false},
+		{bindingCompositionEventPrototype, bindings.compositionEventPrototype, false},
+		{bindingKeyboardEventPrototype, bindings.keyboardEventPrototype, false},
 		{bindingTemplatePrototype, bindings.templatePrototype, false},
 		{bindingTextPrototype, bindings.textPrototype, false},
 		{bindingFragmentPrototype, bindings.fragmentPrototype, false},
@@ -1575,6 +1648,8 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{bindingDOMExceptionConstructor, bindings.domExceptionConstructor, false},
 		{bindingURLSearchParamsPrototype, bindings.urlSearchParamsPrototype, false},
 		{bindingURLSearchParamsConstructor, bindings.urlSearchParamsConstructor, false},
+		{bindingFormDataPrototype, bindings.formDataPrototype, false},
+		{bindingFormDataConstructor, bindings.formDataConstructor, false},
 		{bindingURLPrototype, bindings.urlPrototype, false},
 		{bindingURLConstructor, bindings.urlConstructor, false},
 		{bindingTextEncoderPrototype, bindings.textEncoderPrototype, false},
@@ -1639,6 +1714,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"NodeFilter", bindings.nodeFilter, false},
 		{bindingDOMException, bindings.domExceptionConstructor, true},
 		{"URLSearchParams", bindings.urlSearchParamsConstructor, true},
+		{"FormData", bindings.formDataConstructor, true},
 		{"URL", bindings.urlConstructor, true},
 		{"TextEncoder", bindings.textEncoderConstructor, true},
 		{"TextDecoder", bindings.textDecoderConstructor, true},
@@ -1658,6 +1734,8 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"Event", eventConstructor, true},
 		{"CustomEvent", customEventConstructor, true},
 		{"KeyboardEvent", keyboardEventConstructor, true},
+		{"InputEvent", inputEventConstructor, true},
+		{"CompositionEvent", compositionEventConstructor, true},
 		{"setTimeout", setTimeout, true},
 		{"clearTimeout", clearTimeout, true},
 		{"setInterval", setInterval, true},
@@ -1711,6 +1789,7 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.documentPrototype, "createElementNS", 2, nativeDocumentCreateElementNS},
 		{realm.bindings.documentPrototype, "createDocumentFragment", 0, nativeDocumentCreateDocumentFragment},
 		{realm.bindings.documentPrototype, "importNode", 2, nativeDocumentImportNode},
+		{realm.bindings.documentPrototype, "adoptNode", 1, nativeDocumentAdoptNode},
 		{realm.bindings.documentPrototype, "querySelector", 1, nativeElementQuerySelector},
 		{realm.bindings.documentPrototype, "querySelectorAll", 1, nativeElementQuerySelectorAll},
 		{realm.bindings.fragmentPrototype, "querySelector", 1, nativeElementQuerySelector},
@@ -1771,8 +1850,21 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.htmlTextAreaElementPrototype, "setSelectionRange", 2, nativeElementSetSelectionRange},
 		{realm.bindings.htmlTextAreaElementPrototype, "select", 0, nativeElementSelect},
 		{realm.bindings.htmlFormElementPrototype, "reset", 0, nativeHTMLFormElementReset},
+		{realm.bindings.htmlFormElementPrototype, "checkValidity", 0, nativeHTMLFormElementCheckValidity},
+		{realm.bindings.htmlFormElementPrototype, "reportValidity", 0, nativeHTMLFormElementReportValidity},
+		{realm.bindings.htmlFormElementPrototype, "submit", 0, nativeHTMLFormElementSubmit},
+		{realm.bindings.htmlFormElementPrototype, "requestSubmit", 0, nativeHTMLFormElementRequestSubmit},
+		{realm.bindings.htmlInputElementPrototype, "checkValidity", 0, nativeHTMLFormElementCheckValidity},
+		{realm.bindings.htmlInputElementPrototype, "reportValidity", 0, nativeHTMLFormElementReportValidity},
+		{realm.bindings.htmlTextAreaElementPrototype, "checkValidity", 0, nativeHTMLFormElementCheckValidity},
+		{realm.bindings.htmlTextAreaElementPrototype, "reportValidity", 0, nativeHTMLFormElementReportValidity},
+		{realm.bindings.htmlSelectElementPrototype, "checkValidity", 0, nativeHTMLFormElementCheckValidity},
+		{realm.bindings.htmlSelectElementPrototype, "reportValidity", 0, nativeHTMLFormElementReportValidity},
+		{realm.bindings.htmlButtonElementPrototype, "checkValidity", 0, nativeHTMLFormElementCheckValidity},
+		{realm.bindings.htmlButtonElementPrototype, "reportValidity", 0, nativeHTMLFormElementReportValidity},
 		{realm.bindings.htmlCollectionPrototype, "item", 1, nativeHTMLCollectionItem},
 		{realm.bindings.htmlCollectionPrototype, "namedItem", 1, nativeHTMLCollectionNamedItem},
+		{realm.bindings.nodeListPrototype, "item", 1, nativeNodeListItem},
 		{realm.bindings.elementPrototype, "getBoundingClientRect", 0, nativeElementGetBoundingClientRect},
 		{realm.bindings.elementPrototype, "getClientRects", 0, nativeElementGetClientRects},
 		{realm.bindings.elementPrototype, "scrollIntoView", 0, nativeElementScrollIntoView},
@@ -1780,6 +1872,7 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.classListPrototype, "remove", 1, nativeClassListRemove},
 		{realm.bindings.classListPrototype, "contains", 1, nativeClassListContains},
 		{realm.bindings.classListPrototype, "toggle", 1, nativeClassListToggle},
+		{realm.bindings.classListPrototype, "replace", 2, nativeClassListReplace},
 		{realm.bindings.classListPrototype, "item", 1, nativeClassListItem},
 		{realm.bindings.classListPrototype, "toString", 0, nativeClassListToString},
 		{realm.bindings.stylePrototype, "getPropertyValue", 1, nativeStyleGetPropertyValue},
@@ -1805,6 +1898,12 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.performanceObserverPrototype, "observe", 1, nativePerformanceObserverObserve},
 		{realm.bindings.performanceObserverPrototype, "disconnect", 0, nativePerformanceObserverDisconnect},
 		{realm.bindings.performanceObserverPrototype, "takeRecords", 0, nativePerformanceObserverTakeRecords},
+		{realm.bindings.treeWalkerPrototype, "parentNode", 0, nativeTreeWalkerParentNode},
+		{realm.bindings.treeWalkerPrototype, "firstChild", 0, nativeTreeWalkerFirstChild},
+		{realm.bindings.treeWalkerPrototype, "lastChild", 0, nativeTreeWalkerLastChild},
+		{realm.bindings.treeWalkerPrototype, "previousSibling", 0, nativeTreeWalkerPreviousSibling},
+		{realm.bindings.treeWalkerPrototype, "nextSibling", 0, nativeTreeWalkerNextSibling},
+		{realm.bindings.treeWalkerPrototype, "previousNode", 0, nativeTreeWalkerPreviousNode},
 		{realm.bindings.treeWalkerPrototype, "nextNode", 0, nativeTreeWalkerNextNode},
 		{realm.bindings.nodeIteratorPrototype, "nextNode", 0, nativeNodeIteratorNextNode},
 		{realm.bindings.nodeIteratorPrototype, "detach", 0, nativeNodeIteratorDetach},
@@ -2059,6 +2158,18 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 			return err
 		}
 	}
+	for _, handler := range []string{
+		"oninput", "onchange", "onclick", "onsubmit", "onkeydown", "onkeyup",
+		"onfocus", "onblur", "onbeforeinput", "oncompositionstart",
+		"oncompositionupdate", "oncompositionend", "onscroll", "onresize",
+		"onload", "onerror", "oninvalid",
+	} {
+		for _, target := range []memory.Ref{realm.bindings.documentPrototype, realm.bindings.htmlElementPrototype} {
+			if err := defineData(context, target, handler, memory.NullValue(), true, true, true); err != nil {
+				return err
+			}
+		}
+	}
 	if err := realm.installCanvasPrototypeProperties(context); err != nil {
 		return err
 	}
@@ -2067,7 +2178,7 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 
 func (realm *Realm) installHTMLCollectionIteration(context *browserruntime.TaskContext) error {
 	var values memory.Value
-	for _, name := range []string{"keys", "values", "entries"} {
+	for _, name := range []string{"keys", "values", "entries", "forEach"} {
 		nameRef, err := context.NewString(name)
 		if err != nil {
 			return err
@@ -2079,17 +2190,59 @@ func (realm *Realm) installHTMLCollectionIteration(context *browserruntime.TaskC
 		if !found {
 			return fmt.Errorf("nativeengine: Array.prototype.%s is unavailable", name)
 		}
-		if err := defineData(context, realm.bindings.htmlCollectionPrototype, name, method, true, false, true); err != nil {
-			return err
+		for _, target := range []memory.Ref{
+			realm.bindings.htmlCollectionPrototype,
+			realm.bindings.nodeListPrototype,
+		} {
+			if name == "forEach" && target == realm.bindings.htmlCollectionPrototype {
+				continue
+			}
+			if err := defineData(context, target, name, method, true, false, true); err != nil {
+				return err
+			}
 		}
 		if name == "values" {
 			values = method
 		}
 	}
-	return context.DefineProperty(
+	for _, target := range []memory.Ref{
 		realm.bindings.htmlCollectionPrototype,
+		realm.bindings.nodeListPrototype,
+	} {
+		if err := context.DefineProperty(
+			target,
+			realm.active.SymbolIterator,
+			memory.DataProperty(values, true, false, true),
+		); err != nil {
+			return err
+		}
+	}
+	var classListValues memory.Ref
+	for _, spec := range []struct {
+		name  string
+		arity uint32
+		id    uint64
+	}{
+		{"keys", 0, nativeClassListKeys},
+		{"values", 0, nativeClassListValues},
+		{"entries", 0, nativeClassListEntries},
+		{"forEach", 1, nativeClassListForEach},
+	} {
+		fn, err := realm.newNativeFunction(context, spec.name, spec.arity, spec.id)
+		if err != nil {
+			return err
+		}
+		if err := defineData(context, realm.bindings.classListPrototype, spec.name, memory.RefValue(fn), true, false, true); err != nil {
+			return err
+		}
+		if spec.name == "values" {
+			classListValues = fn
+		}
+	}
+	return context.DefineProperty(
+		realm.bindings.classListPrototype,
 		realm.active.SymbolIterator,
-		memory.DataProperty(values, true, false, true),
+		memory.DataProperty(memory.RefValue(classListValues), true, false, true),
 	)
 }
 
@@ -2299,6 +2452,48 @@ func (realm *Realm) documentImportNode(context *browserruntime.TaskContext, _ me
 		return memory.Value{}, err
 	}
 	return realm.wrappedNodeValue(context, clone)
+}
+
+func (realm *Realm) documentAdoptNode(context *browserruntime.TaskContext, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	handle, err := realm.unwrapNode(context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	host, ok := realm.host.(browser.DOMElementHost)
+	if !ok {
+		return memory.Value{}, fmt.Errorf("nativeengine: browser host does not expose node adoption")
+	}
+	oldParent := realm.parentHandle(handle)
+	adopted, err := host.AdoptNode(handle)
+	if err != nil {
+		return memory.Value{}, realm.throwDOMException(context, err)
+	}
+	if err := realm.refreshCollections(context, oldParent); err != nil {
+		return memory.Value{}, err
+	}
+	return realm.wrappedNodeValue(context, adopted)
+}
+
+func (realm *Realm) nodeListItem(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if !this.IsRef() {
+		return memory.Value{}, fmt.Errorf("%w: invalid NodeList receiver", browserruntime.ErrOperandType)
+	}
+	index := 0
+	var err error
+	if len(arguments) != 0 {
+		index, err = integerArgument(arguments, 0)
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	if index < 0 || uint64(index) > uint64(^uint32(0)) {
+		return memory.NullValue(), nil
+	}
+	value, found, err := context.ArrayElement(this.Ref(), uint32(index))
+	if err != nil || found {
+		return value, err
+	}
+	return memory.NullValue(), nil
 }
 
 func (realm *Realm) documentDefaultView(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
@@ -2709,7 +2904,7 @@ func (realm *Realm) nodeChildren(elementsOnly bool) browserruntime.NativeFunctio
 		if err != nil {
 			return memory.Value{}, err
 		}
-		return realm.liveNodeArray(context, handle, elementsOnly)
+		return realm.liveNodeArray(context, this, handle, elementsOnly)
 	}
 }
 
@@ -3352,6 +3547,11 @@ func (realm *Realm) nodeArray(context *browserruntime.TaskContext, handles []bro
 	array, err := context.NewArray(uint32(len(handles)))
 	if err != nil {
 		return memory.Value{}, err
+	}
+	if realm.bindings != nil && realm.bindings.nodeListPrototype != (memory.Ref{}) {
+		if err := context.SetPrototype(array, memory.RefValue(realm.bindings.nodeListPrototype)); err != nil {
+			return memory.Value{}, err
+		}
 	}
 	for index, handle := range handles {
 		value, err := realm.wrappedNodeValue(context, handle)
