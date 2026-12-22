@@ -191,6 +191,7 @@ func (engine *Engine) NewRealm() (browser.JSRealm, error) {
 		interpreterConfig.ExecutionSampleInterval = realm.executionSampleInterval
 	}
 	interpreterConfig.ExecutionSample = realm.observeExecutionLocked
+	interpreterConfig.FunctionCompiler = realm.compileDynamicFunction
 	realm.interpreter = browserruntime.NewInterpreter(interpreterConfig)
 	if err := realm.installBrowserNatives(); err != nil {
 		return nil, err

@@ -46,6 +46,10 @@ type InterpreterConfig struct {
 	// receiver Ref or retaining heap ownership. It is intended for bounded,
 	// opt-in compatibility diagnostics.
 	PropertyMiss func(PropertyMissSample)
+	// FunctionCompiler optionally compiles dynamic Function(params, body)
+	// calls. Left nil in standalone runtime tests that do not link the JS
+	// compiler.
+	FunctionCompiler func(*TaskContext, string, string) (memory.Ref, error)
 }
 
 // ExecutionSample identifies one sparse point inside a running bytecode call.
@@ -302,6 +306,11 @@ func (execution *execution) call(function memory.Ref, this memory.Value, argumen
 	}
 	descriptor, this, err := execution.prepareCall(stack, function, this, mode)
 	if err != nil {
+		if target, handler, proxy, proxyErr := execution.proxyRecord(memory.RefValue(function)); proxyErr != nil {
+			return memory.Value{}, proxyErr
+		} else if proxy {
+			return execution.proxyApply(target, handler, this, arguments)
+		}
 		return memory.Value{}, err
 	}
 	if descriptor.Kind == memory.FunctionNative {
@@ -423,12 +432,36 @@ func (execution *execution) runBytecodeCall(stack *Stack, function memory.Ref, d
 			}
 			child, childThis, prepareErr := execution.prepareCall(stack, request.function, request.this, request.mode)
 			if prepareErr != nil {
-				frame.call = nil
-				handled, terminal := execution.routeFrameError(frame, prepareErr)
-				if handled {
-					continue
+				if target, handler, proxy, proxyErr := execution.proxyRecord(memory.RefValue(request.function)); proxyErr != nil {
+					frame.call = nil
+					handled, terminal := execution.routeFrameError(frame, proxyErr)
+					if handled {
+						continue
+					}
+					err = terminal
+				} else if proxy {
+					result, err = execution.proxyApply(target, handler, request.this, request.arguments)
+					frame.call = nil
+					if err == nil {
+						result, err = execution.finishPendingCall(request, result)
+					}
+					if err == nil {
+						frame.push(result)
+						continue
+					}
+					handled, terminal := execution.routeFrameError(frame, err)
+					if handled {
+						continue
+					}
+					err = terminal
+				} else {
+					frame.call = nil
+					handled, terminal := execution.routeFrameError(frame, prepareErr)
+					if handled {
+						continue
+					}
+					err = terminal
 				}
-				err = terminal
 			} else if child.Kind == memory.FunctionNative {
 				result, err = execution.invokeNative(stack, request.function, child, childThis, request.arguments)
 				frame.call = nil
@@ -1390,6 +1423,24 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			}
 			construct := instruction.Op == OpConstruct || instruction.Op == OpConstructSpread
 			if construct {
+				if _, _, proxy, proxyErr := execution.proxyRecord(memory.RefValue(callee)); proxyErr != nil {
+					if handled, terminal := execution.routeFrameError(frame, proxyErr); handled {
+						continue
+					} else {
+						return memory.Value{}, terminal
+					}
+				} else if proxy {
+					constructedValue, constructErr := execution.constructValue(memory.RefValue(callee), arguments, memory.RefValue(callee))
+					if constructErr != nil {
+						if handled, terminal := execution.routeFrameError(frame, constructErr); handled {
+							continue
+						} else {
+							return memory.Value{}, terminal
+						}
+					}
+					frame.push(constructedValue)
+					continue
+				}
 				descriptor, descriptorErr := context.LoadFunction(callee)
 				if descriptorErr != nil {
 					return memory.Value{}, descriptorErr
@@ -2594,6 +2645,28 @@ func valueTypeName(context *TaskContext, value memory.Value) (string, error) {
 			return "symbol", nil
 		case memory.HeapFunction:
 			return "function", nil
+		case memory.HeapObject:
+			current := value.Ref()
+			seen := make(map[memory.Ref]bool, 4)
+			for !seen[current] {
+				seen[current] = true
+				target, handler, proxy, proxyErr := context.ProxyPair(current, proxyTargetProperty, proxyHandlerProperty)
+				if proxyErr != nil || !proxy || target.Kind() == memory.ValueNull || handler.Kind() == memory.ValueNull || !target.IsRef() {
+					break
+				}
+				targetKind, kindErr := context.HeapKind(target.Ref())
+				if kindErr != nil {
+					return "", kindErr
+				}
+				if targetKind == memory.HeapFunction {
+					return "function", nil
+				}
+				if targetKind != memory.HeapObject {
+					break
+				}
+				current = target.Ref()
+			}
+			return "object", nil
 		default:
 			return "object", nil
 		}

@@ -387,6 +387,8 @@ type browserBindings struct {
 	uint8ArrayConstructor           memory.Ref
 	arrayBufferPrototype            memory.Ref
 	arrayBufferConstructor          memory.Ref
+	dataViewPrototype               memory.Ref
+	dataViewConstructor             memory.Ref
 	headersPrototype                memory.Ref
 	headersConstructor              memory.Ref
 	requestPrototype                memory.Ref
@@ -783,6 +785,26 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeArrayBufferConstructor, realm.arrayBufferConstructor},
 		{nativeArrayBufferIsView, realm.arrayBufferIsView},
 		{nativeArrayBufferSlice, realm.arrayBufferSlice},
+		{nativeDataViewConstructor, realm.dataViewConstructor},
+		{nativeDataViewBufferGet, realm.dataViewBufferGet},
+		{nativeDataViewByteOffsetGet, realm.dataViewByteOffsetGet},
+		{nativeDataViewByteLengthGet, realm.dataViewByteLengthGet},
+		{nativeDataViewGetInt8, realm.dataViewGet(1, dataViewDecodeInt8)},
+		{nativeDataViewGetUint8, realm.dataViewGet(1, dataViewDecodeUint8)},
+		{nativeDataViewGetInt16, realm.dataViewGet(2, dataViewDecodeInt16)},
+		{nativeDataViewGetUint16, realm.dataViewGet(2, dataViewDecodeUint16)},
+		{nativeDataViewGetInt32, realm.dataViewGet(4, dataViewDecodeInt32)},
+		{nativeDataViewGetUint32, realm.dataViewGet(4, dataViewDecodeUint32)},
+		{nativeDataViewGetFloat32, realm.dataViewGet(4, dataViewDecodeFloat32)},
+		{nativeDataViewGetFloat64, realm.dataViewGet(8, dataViewDecodeFloat64)},
+		{nativeDataViewSetInt8, realm.dataViewSet(1, dataViewEncodeInt8)},
+		{nativeDataViewSetUint8, realm.dataViewSet(1, dataViewEncodeUint8)},
+		{nativeDataViewSetInt16, realm.dataViewSet(2, dataViewEncodeInt16)},
+		{nativeDataViewSetUint16, realm.dataViewSet(2, dataViewEncodeUint16)},
+		{nativeDataViewSetInt32, realm.dataViewSet(4, dataViewEncodeInt32)},
+		{nativeDataViewSetUint32, realm.dataViewSet(4, dataViewEncodeUint32)},
+		{nativeDataViewSetFloat32, realm.dataViewSet(4, dataViewEncodeFloat32)},
+		{nativeDataViewSetFloat64, realm.dataViewSet(8, dataViewEncodeFloat64)},
 		{nativeMatchMedia, realm.matchMedia},
 		{nativeMediaQueryNoop, realm.mediaQueryNoop},
 		{nativeMediaQueryDispatch, realm.mediaQueryDispatch},
@@ -967,6 +989,8 @@ func (realm *Realm) prepareBrowserBindingsLocked(context *browserruntime.TaskCon
 			{bindingUint8ArrayConstructor, &bindings.uint8ArrayConstructor},
 			{bindingArrayBufferPrototype, &bindings.arrayBufferPrototype},
 			{bindingArrayBufferConstructor, &bindings.arrayBufferConstructor},
+			{bindingDataViewPrototype, &bindings.dataViewPrototype},
+			{bindingDataViewConstructor, &bindings.dataViewConstructor},
 			{bindingHeadersPrototype, &bindings.headersPrototype},
 			{bindingHeadersConstructor, &bindings.headersConstructor},
 			{bindingRequestPrototype, &bindings.requestPrototype},
@@ -1167,6 +1191,10 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	bindings.uint8ArrayConstructor = uint8Constructor
 	bindings.uint8ArrayPrototype = uint8Prototype
 	bindings.arrayBufferConstructor, bindings.arrayBufferPrototype, err = realm.newArrayBufferConstructor(context)
+	if err != nil {
+		return err
+	}
+	bindings.dataViewConstructor, bindings.dataViewPrototype, err = realm.newDataViewConstructor(context)
 	if err != nil {
 		return err
 	}
@@ -1441,6 +1469,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"TextEncoder", memory.RefValue(bindings.textEncoderConstructor)},
 		{"TextDecoder", memory.RefValue(bindings.textDecoderConstructor)},
 		{"ArrayBuffer", memory.RefValue(bindings.arrayBufferConstructor)},
+		{"DataView", memory.RefValue(bindings.dataViewConstructor)},
 		{"Event", memory.RefValue(eventConstructor)},
 		{"CustomEvent", memory.RefValue(customEventConstructor)},
 		{"KeyboardEvent", memory.RefValue(keyboardEventConstructor)},
@@ -1540,6 +1569,8 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{bindingUint8ArrayConstructor, bindings.uint8ArrayConstructor, false},
 		{bindingArrayBufferPrototype, bindings.arrayBufferPrototype, false},
 		{bindingArrayBufferConstructor, bindings.arrayBufferConstructor, false},
+		{bindingDataViewPrototype, bindings.dataViewPrototype, false},
+		{bindingDataViewConstructor, bindings.dataViewConstructor, false},
 		{bindingHeadersPrototype, bindings.headersPrototype, false},
 		{bindingHeadersConstructor, bindings.headersConstructor, false},
 		{bindingRequestPrototype, bindings.requestPrototype, false},
@@ -1598,6 +1629,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{"CanvasRenderingContext2D", bindings.canvas2DConstructor, true},
 		{"ImageData", bindings.imageDataConstructor, true},
 		{"ArrayBuffer", bindings.arrayBufferConstructor, true},
+		{"DataView", bindings.dataViewConstructor, true},
 		{"Headers", bindings.headersConstructor, true},
 		{"Request", bindings.requestConstructor, true},
 		{"Response", bindings.responseConstructor, true},

@@ -119,7 +119,13 @@ func (realm *Realm) arrayBufferIsView(context *browserruntime.TaskContext, _ mem
 	if err != nil {
 		return memory.Value{}, err
 	}
-	return memory.BoolValue(kind == memory.HeapTypedArray), nil
+	if kind == memory.HeapTypedArray {
+		return memory.BoolValue(true), nil
+	}
+	if kind == memory.HeapObject && isDataView(context, value.Ref()) {
+		return memory.BoolValue(true), nil
+	}
+	return memory.BoolValue(false), nil
 }
 
 func (realm *Realm) arrayBufferSlice(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {

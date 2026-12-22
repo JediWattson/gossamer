@@ -55,6 +55,24 @@ func builtinObjectGetOwnPropertyNames(execution *execution, _ memory.Ref, _ memo
 	return valuesArray(execution.context, strings)
 }
 
+func builtinObjectGetOwnPropertySymbols(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	keys, err := execution.ownPropertyKeys(argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	symbols := make([]memory.Ref, 0, len(keys))
+	for _, key := range keys {
+		kind, kindErr := execution.context.HeapKind(key)
+		if kindErr != nil {
+			return memory.Value{}, kindErr
+		}
+		if kind == memory.HeapSymbol {
+			symbols = append(symbols, key)
+		}
+	}
+	return valuesArray(execution.context, symbols)
+}
+
 func builtinObjectIs(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
 	left := argument(arguments, 0)
 	right := argument(arguments, 1)
@@ -155,6 +173,132 @@ func builtinObjectFreeze(execution *execution, _ memory.Ref, _ memory.Function, 
 		return memory.Value{}, err
 	}
 	return argument(arguments, 0), nil
+}
+
+func builtinObjectSeal(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	target := argument(arguments, 0)
+	if !target.IsRef() {
+		return target, nil
+	}
+	if proxyTarget, _, proxy, err := execution.proxyRecord(target); err != nil {
+		return memory.Value{}, err
+	} else if proxy {
+		target = proxyTarget
+	}
+	header, err := execution.context.DerefObjectHeader(target.Ref())
+	if err != nil {
+		return argument(arguments, 0), nil
+	}
+	for _, property := range header.Properties {
+		descriptor := property
+		descriptor.Configurable = false
+		if err := execution.context.DefineProperty(target.Ref(), property.Name, descriptor); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	if err := execution.context.SetObjectIntegrity(target.Ref(), true, true); err != nil {
+		return memory.Value{}, err
+	}
+	return argument(arguments, 0), nil
+}
+
+func builtinObjectPreventExtensions(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	target := argument(arguments, 0)
+	if !target.IsRef() {
+		return target, nil
+	}
+	if _, err := execution.preventExtensions(target); err != nil {
+		return memory.Value{}, err
+	}
+	return argument(arguments, 0), nil
+}
+
+func (execution *execution) preventExtensions(target memory.Value) (bool, error) {
+	if !target.IsRef() {
+		return true, nil
+	}
+	if proxyTarget, handler, proxy, err := execution.proxyRecord(target); err != nil {
+		return false, err
+	} else if proxy {
+		trap, found, err := execution.proxyTrap(handler, "preventExtensions")
+		if err != nil {
+			return false, err
+		}
+		if found {
+			callable, _ := requireRef(trap, "Proxy preventExtensions trap")
+			result, err := execution.call(callable, handler, []memory.Value{proxyTarget}, callAny)
+			if err != nil {
+				return false, err
+			}
+			return valueTruthy(execution.context, result)
+		}
+		target = proxyTarget
+	}
+	if execution.context.CheckObjectLike(target.Ref()) != nil {
+		return true, nil
+	}
+	if err := execution.context.SetObjectIntegrity(target.Ref(), true, true); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (execution *execution) isExtensible(target memory.Value) (bool, error) {
+	if !target.IsRef() {
+		return false, nil
+	}
+	if proxyTarget, handler, proxy, err := execution.proxyRecord(target); err != nil {
+		return false, err
+	} else if proxy {
+		trap, found, err := execution.proxyTrap(handler, "isExtensible")
+		if err != nil {
+			return false, err
+		}
+		if found {
+			callable, _ := requireRef(trap, "Proxy isExtensible trap")
+			result, err := execution.call(callable, handler, []memory.Value{proxyTarget}, callAny)
+			if err != nil {
+				return false, err
+			}
+			return valueTruthy(execution.context, result)
+		}
+		target = proxyTarget
+	}
+	header, err := execution.context.DerefObjectHeader(target.Ref())
+	if err != nil {
+		return false, nil
+	}
+	return !header.NonExtensible, nil
+}
+
+func builtinObjectIsExtensible(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	extensible, err := execution.isExtensible(argument(arguments, 0))
+	return memory.BoolValue(extensible), err
+}
+
+func builtinObjectIsSealed(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	target := argument(arguments, 0)
+	if !target.IsRef() {
+		return memory.BoolValue(true), nil
+	}
+	if proxyTarget, _, proxy, err := execution.proxyRecord(target); err != nil {
+		return memory.Value{}, err
+	} else if proxy {
+		target = proxyTarget
+	}
+	header, err := execution.context.DerefObjectHeader(target.Ref())
+	if err != nil {
+		return memory.BoolValue(true), nil
+	}
+	if !header.NonExtensible {
+		return memory.BoolValue(false), nil
+	}
+	for _, property := range header.Properties {
+		if property.Configurable {
+			return memory.BoolValue(false), nil
+		}
+	}
+	return memory.BoolValue(true), nil
 }
 
 func builtinObjectFromEntries(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {

@@ -1050,14 +1050,20 @@ func (context *TaskContext) NewError(kind memory.ErrorKind, message memory.Value
 	}
 	prototype := context.intrinsics.ErrorPrototype
 	switch kind {
+	case memory.ErrorEval:
+		prototype = context.intrinsics.EvalErrorPrototype
 	case memory.ErrorType:
 		prototype = context.intrinsics.TypeErrorPrototype
 	case memory.ErrorRange:
 		prototype = context.intrinsics.RangeErrorPrototype
 	case memory.ErrorReference:
 		prototype = context.intrinsics.ReferenceErrorPrototype
+	case memory.ErrorSyntax:
+		prototype = context.intrinsics.SyntaxErrorPrototype
 	case memory.ErrorURI:
 		prototype = context.intrinsics.URIErrorPrototype
+	case memory.ErrorAggregate:
+		prototype = context.intrinsics.AggregateErrorPrototype
 	}
 	if err := context.SetPrototype(ref, memory.RefValue(prototype)); err != nil {
 		return memory.Ref{}, err

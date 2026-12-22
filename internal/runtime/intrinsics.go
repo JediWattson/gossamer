@@ -228,6 +228,28 @@ const (
 	nativeNumberToLocaleString
 	nativeDateToLocaleString
 	nativeDateToLocaleDateString
+	nativeSyntaxErrorConstructor
+	nativeEvalErrorConstructor
+	nativeAggregateErrorConstructor
+	nativePromiseAny
+	nativePromiseAnyReject
+	nativePromiseWithResolvers
+	nativeObjectGetOwnPropertySymbols
+	nativeObjectSeal
+	nativeObjectPreventExtensions
+	nativeObjectIsSealed
+	nativeObjectIsExtensible
+	nativeProxyRevocable
+	nativeProxyRevoke
+	nativeReflectSet
+	nativeReflectHas
+	nativeReflectDeleteProperty
+	nativeReflectConstruct
+	nativeReflectDefineProperty
+	nativeReflectGetPrototypeOf
+	nativeReflectSetPrototypeOf
+	nativeReflectIsExtensible
+	nativeReflectPreventExtensions
 )
 
 // Intrinsics is one task-local instantiation of the native ECMAScript
@@ -242,10 +264,13 @@ type Intrinsics struct {
 	StringPrototype         memory.Ref
 	IteratorPrototype       memory.Ref
 	ErrorPrototype          memory.Ref
+	EvalErrorPrototype      memory.Ref
 	TypeErrorPrototype      memory.Ref
 	RangeErrorPrototype     memory.Ref
 	ReferenceErrorPrototype memory.Ref
+	SyntaxErrorPrototype    memory.Ref
 	URIErrorPrototype       memory.Ref
+	AggregateErrorPrototype memory.Ref
 	MapPrototype            memory.Ref
 	SetPrototype            memory.Ref
 	PromisePrototype        memory.Ref
@@ -266,10 +291,13 @@ type Intrinsics struct {
 	PromiseConstructor        memory.Ref
 	QueueMicrotask            memory.Ref
 	ErrorConstructor          memory.Ref
+	EvalErrorConstructor      memory.Ref
 	TypeErrorConstructor      memory.Ref
 	RangeErrorConstructor     memory.Ref
 	ReferenceErrorConstructor memory.Ref
+	SyntaxErrorConstructor    memory.Ref
 	URIErrorConstructor       memory.Ref
+	AggregateErrorConstructor memory.Ref
 	SymbolConstructor         memory.Ref
 	SymbolRegistry            memory.Ref
 	SymbolIterator            memory.Ref
@@ -283,7 +311,7 @@ type Intrinsics struct {
 	WeakSetConstructor        memory.Ref
 }
 
-const intrinsicRootCount = 45
+const intrinsicRootCount = 51
 
 // Roots returns every Ref needed to carry one intrinsic environment across an
 // explicit ownership boundary. The ordering is private to this package and is
@@ -361,6 +389,12 @@ func (intrinsics *Intrinsics) rootArray() [intrinsicRootCount]memory.Ref {
 		intrinsics.BigIntConstructor,
 		intrinsics.URIErrorPrototype,
 		intrinsics.URIErrorConstructor,
+		intrinsics.SyntaxErrorPrototype,
+		intrinsics.SyntaxErrorConstructor,
+		intrinsics.EvalErrorPrototype,
+		intrinsics.EvalErrorConstructor,
+		intrinsics.AggregateErrorPrototype,
+		intrinsics.AggregateErrorConstructor,
 	}
 }
 
@@ -421,6 +455,12 @@ func RestoreIntrinsics(roots []memory.Ref) (*Intrinsics, error) {
 		BigIntConstructor:         roots[42],
 		URIErrorPrototype:         roots[43],
 		URIErrorConstructor:       roots[44],
+		SyntaxErrorPrototype:      roots[45],
+		SyntaxErrorConstructor:    roots[46],
+		EvalErrorPrototype:        roots[47],
+		EvalErrorConstructor:      roots[48],
+		AggregateErrorPrototype:   roots[49],
+		AggregateErrorConstructor: roots[50],
 	}, nil
 }
 
@@ -476,10 +516,13 @@ func (interpreter *Interpreter) Bootstrap(context *TaskContext) (*Intrinsics, er
 		&intrinsics.StringPrototype,
 		&intrinsics.IteratorPrototype,
 		&intrinsics.ErrorPrototype,
+		&intrinsics.EvalErrorPrototype,
 		&intrinsics.TypeErrorPrototype,
 		&intrinsics.RangeErrorPrototype,
 		&intrinsics.ReferenceErrorPrototype,
+		&intrinsics.SyntaxErrorPrototype,
 		&intrinsics.URIErrorPrototype,
+		&intrinsics.AggregateErrorPrototype,
 		&intrinsics.MapPrototype,
 		&intrinsics.SetPrototype,
 		&intrinsics.PromisePrototype,
@@ -500,7 +543,15 @@ func (interpreter *Interpreter) Bootstrap(context *TaskContext) (*Intrinsics, er
 			return nil, err
 		}
 	}
-	for _, target := range []memory.Ref{intrinsics.TypeErrorPrototype, intrinsics.RangeErrorPrototype, intrinsics.ReferenceErrorPrototype, intrinsics.URIErrorPrototype} {
+	for _, target := range []memory.Ref{
+		intrinsics.EvalErrorPrototype,
+		intrinsics.TypeErrorPrototype,
+		intrinsics.RangeErrorPrototype,
+		intrinsics.ReferenceErrorPrototype,
+		intrinsics.SyntaxErrorPrototype,
+		intrinsics.URIErrorPrototype,
+		intrinsics.AggregateErrorPrototype,
+	} {
 		if err := context.SetPrototype(target, memory.RefValue(intrinsics.ErrorPrototype)); err != nil {
 			return nil, err
 		}
@@ -594,10 +645,13 @@ func (interpreter *Interpreter) Bootstrap(context *TaskContext) (*Intrinsics, er
 		{"Promise", memory.RefValue(intrinsics.PromiseConstructor)},
 		{"queueMicrotask", memory.RefValue(intrinsics.QueueMicrotask)},
 		{"Error", memory.RefValue(intrinsics.ErrorConstructor)},
+		{"EvalError", memory.RefValue(intrinsics.EvalErrorConstructor)},
 		{"TypeError", memory.RefValue(intrinsics.TypeErrorConstructor)},
 		{"RangeError", memory.RefValue(intrinsics.RangeErrorConstructor)},
 		{"ReferenceError", memory.RefValue(intrinsics.ReferenceErrorConstructor)},
+		{"SyntaxError", memory.RefValue(intrinsics.SyntaxErrorConstructor)},
 		{"URIError", memory.RefValue(intrinsics.URIErrorConstructor)},
+		{"AggregateError", memory.RefValue(intrinsics.AggregateErrorConstructor)},
 		{"Symbol", memory.RefValue(intrinsics.SymbolConstructor)},
 		{"Math", memory.RefValue(intrinsics.MathObject)},
 		{"Date", memory.RefValue(intrinsics.DateConstructor)},
@@ -845,6 +899,28 @@ func (interpreter *Interpreter) registerBuiltinCallbacks() error {
 		nativeNumberToLocaleString:            builtinNumberToLocaleString,
 		nativeDateToLocaleString:              builtinDateToLocaleString,
 		nativeDateToLocaleDateString:          builtinDateToLocaleDateString,
+		nativeSyntaxErrorConstructor:          builtinErrorConstructor(memory.ErrorSyntax),
+		nativeEvalErrorConstructor:            builtinErrorConstructor(memory.ErrorEval),
+		nativeAggregateErrorConstructor:       builtinAggregateErrorConstructor,
+		nativePromiseAny:                      builtinPromiseAny,
+		nativePromiseAnyReject:                builtinPromiseAnyReject,
+		nativePromiseWithResolvers:            builtinPromiseWithResolvers,
+		nativeObjectGetOwnPropertySymbols:     builtinObjectGetOwnPropertySymbols,
+		nativeObjectSeal:                      builtinObjectSeal,
+		nativeObjectPreventExtensions:         builtinObjectPreventExtensions,
+		nativeObjectIsSealed:                  builtinObjectIsSealed,
+		nativeObjectIsExtensible:              builtinObjectIsExtensible,
+		nativeProxyRevocable:                  builtinProxyRevocable,
+		nativeProxyRevoke:                     builtinProxyRevoke,
+		nativeReflectSet:                      builtinReflectSet,
+		nativeReflectHas:                      builtinReflectHas,
+		nativeReflectDeleteProperty:           builtinReflectDeleteProperty,
+		nativeReflectConstruct:                builtinReflectConstruct,
+		nativeReflectDefineProperty:           builtinReflectDefineProperty,
+		nativeReflectGetPrototypeOf:           builtinReflectGetPrototypeOf,
+		nativeReflectSetPrototypeOf:           builtinReflectSetPrototypeOf,
+		nativeReflectIsExtensible:             builtinReflectIsExtensible,
+		nativeReflectPreventExtensions:        builtinReflectPreventExtensions,
 	}
 	for id, callback := range callbacks {
 		interpreter.nativeMutex.RLock()
@@ -872,10 +948,13 @@ func (intrinsics *Intrinsics) installConstructors(context *TaskContext) error {
 		{"Function", 1, nativeFunctionConstructor, intrinsics.FunctionPrototype, &intrinsics.FunctionConstructor},
 		{"Array", 1, nativeArrayConstructor, intrinsics.ArrayPrototype, &intrinsics.ArrayConstructor},
 		{"Error", 1, nativeErrorConstructor, intrinsics.ErrorPrototype, &intrinsics.ErrorConstructor},
+		{"EvalError", 1, nativeEvalErrorConstructor, intrinsics.EvalErrorPrototype, &intrinsics.EvalErrorConstructor},
 		{"TypeError", 1, nativeTypeErrorConstructor, intrinsics.TypeErrorPrototype, &intrinsics.TypeErrorConstructor},
 		{"RangeError", 1, nativeRangeErrorConstructor, intrinsics.RangeErrorPrototype, &intrinsics.RangeErrorConstructor},
 		{"ReferenceError", 1, nativeReferenceErrorConstructor, intrinsics.ReferenceErrorPrototype, &intrinsics.ReferenceErrorConstructor},
+		{"SyntaxError", 1, nativeSyntaxErrorConstructor, intrinsics.SyntaxErrorPrototype, &intrinsics.SyntaxErrorConstructor},
 		{"URIError", 1, nativeURIErrorConstructor, intrinsics.URIErrorPrototype, &intrinsics.URIErrorConstructor},
+		{"AggregateError", 2, nativeAggregateErrorConstructor, intrinsics.AggregateErrorPrototype, &intrinsics.AggregateErrorConstructor},
 		{"Date", 7, nativeDateConstructor, intrinsics.DatePrototype, &intrinsics.DateConstructor},
 		{"RegExp", 2, nativeRegExpConstructor, intrinsics.RegExpPrototype, &intrinsics.RegExpConstructor},
 		{"WeakMap", 0, nativeWeakMapConstructor, intrinsics.WeakMapPrototype, &intrinsics.WeakMapConstructor},
@@ -955,12 +1034,17 @@ func (intrinsics *Intrinsics) installObjectBuiltins(context *TaskContext) error 
 		{intrinsics.ObjectConstructor, "getOwnPropertyDescriptor", 2, nativeObjectGetOwnPropertyDescriptor},
 		{intrinsics.ObjectConstructor, "assign", 2, nativeObjectAssign},
 		{intrinsics.ObjectConstructor, "getOwnPropertyNames", 1, nativeObjectGetOwnPropertyNames},
+		{intrinsics.ObjectConstructor, "getOwnPropertySymbols", 1, nativeObjectGetOwnPropertySymbols},
 		{intrinsics.ObjectConstructor, "is", 2, nativeObjectIs},
 		{intrinsics.ObjectConstructor, "getOwnPropertyDescriptors", 1, nativeObjectGetOwnPropertyDescriptors},
 		{intrinsics.ObjectConstructor, "isFrozen", 1, nativeObjectIsFrozen},
+		{intrinsics.ObjectConstructor, "isSealed", 1, nativeObjectIsSealed},
+		{intrinsics.ObjectConstructor, "isExtensible", 1, nativeObjectIsExtensible},
 		{intrinsics.ObjectConstructor, "entries", 1, nativeObjectEntries},
 		{intrinsics.ObjectConstructor, "values", 1, nativeObjectValues},
 		{intrinsics.ObjectConstructor, "freeze", 1, nativeObjectFreeze},
+		{intrinsics.ObjectConstructor, "seal", 1, nativeObjectSeal},
+		{intrinsics.ObjectConstructor, "preventExtensions", 1, nativeObjectPreventExtensions},
 		{intrinsics.ObjectConstructor, "fromEntries", 1, nativeObjectFromEntries},
 		{intrinsics.ObjectConstructor, "hasOwn", 2, nativeObjectHasOwn},
 		{intrinsics.ObjectPrototype, "toString", 0, nativeObjectPrototypeToString},
@@ -1046,10 +1130,13 @@ func (intrinsics *Intrinsics) installErrorPrototypes(context *TaskContext) error
 		constructor memory.Ref
 	}{
 		{intrinsics.ErrorPrototype, "Error", intrinsics.ErrorConstructor},
+		{intrinsics.EvalErrorPrototype, "EvalError", intrinsics.EvalErrorConstructor},
 		{intrinsics.TypeErrorPrototype, "TypeError", intrinsics.TypeErrorConstructor},
 		{intrinsics.RangeErrorPrototype, "RangeError", intrinsics.RangeErrorConstructor},
 		{intrinsics.ReferenceErrorPrototype, "ReferenceError", intrinsics.ReferenceErrorConstructor},
+		{intrinsics.SyntaxErrorPrototype, "SyntaxError", intrinsics.SyntaxErrorConstructor},
 		{intrinsics.URIErrorPrototype, "URIError", intrinsics.URIErrorConstructor},
+		{intrinsics.AggregateErrorPrototype, "AggregateError", intrinsics.AggregateErrorConstructor},
 	} {
 		name, err := newStringValue(context, item.name)
 		if err != nil {
@@ -1134,8 +1221,31 @@ func builtinObjectConstructor(execution *execution, _ memory.Ref, _ memory.Funct
 	return memory.RefValue(object), err
 }
 
-func builtinFunctionConstructor(_ *execution, _ memory.Ref, _ memory.Function, _ memory.Value, _ []memory.Value) (memory.Value, error) {
-	return memory.Value{}, fmt.Errorf("%w: dynamic Function construction is not implemented", ErrOperandType)
+func builtinFunctionConstructor(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	if execution.interpreter == nil || execution.interpreter.config.FunctionCompiler == nil {
+		return memory.Value{}, fmt.Errorf("%w: dynamic Function construction is not implemented", ErrOperandType)
+	}
+	params := ""
+	body := ""
+	if len(arguments) != 0 {
+		parts := make([]string, len(arguments))
+		for index, arg := range arguments {
+			text, err := execution.toString(arg)
+			if err != nil {
+				return memory.Value{}, err
+			}
+			parts[index] = text
+		}
+		if len(parts) > 1 {
+			params = strings.Join(parts[:len(parts)-1], ",")
+		}
+		body = parts[len(parts)-1]
+	}
+	fn, err := execution.interpreter.config.FunctionCompiler(execution.context, params, body)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	return memory.RefValue(fn), nil
 }
 
 func builtinArrayConstructor(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
@@ -1176,8 +1286,85 @@ func builtinErrorConstructor(kind memory.ErrorKind) nativeFunction {
 			message = memory.RefValue(ref)
 		}
 		ref, err := execution.context.NewError(kind, message)
-		return memory.RefValue(ref), err
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if len(arguments) >= 2 {
+			if err := installErrorCause(execution, ref, arguments[1]); err != nil {
+				return memory.Value{}, err
+			}
+		}
+		return memory.RefValue(ref), nil
 	}
+}
+
+func builtinAggregateErrorConstructor(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	errorsArray, err := execution.context.NewArray(0)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if err := execution.appendIterableToArray(errorsArray, argument(arguments, 0)); err != nil {
+		return memory.Value{}, err
+	}
+	message := memory.NullValue()
+	if len(arguments) >= 2 && arguments[1].Kind() != memory.ValueUndefined {
+		text, err := execution.toString(arguments[1])
+		if err != nil {
+			return memory.Value{}, err
+		}
+		ref, err := execution.context.NewString(text)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		message = memory.RefValue(ref)
+	}
+	ref, err := execution.context.NewError(memory.ErrorAggregate, message)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	snapshot, err := execution.context.DerefArray(errorsArray)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	values := make([]memory.Value, snapshot.Length)
+	for index := range values {
+		values[index] = memory.UndefinedValue()
+	}
+	for _, element := range snapshot.Elements {
+		if element.Index < snapshot.Length {
+			values[element.Index] = element.Value
+		}
+	}
+	if err := execution.context.SetAggregateErrors(ref, values); err != nil {
+		return memory.Value{}, err
+	}
+	if err := defineData(execution.context, ref, "errors", memory.RefValue(errorsArray), true, false, true); err != nil {
+		return memory.Value{}, err
+	}
+	if len(arguments) >= 3 {
+		if err := installErrorCause(execution, ref, arguments[2]); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return memory.RefValue(ref), nil
+}
+
+func installErrorCause(execution *execution, errorRef memory.Ref, options memory.Value) error {
+	if !options.IsRef() || execution.context.CheckObjectLike(options.Ref()) != nil {
+		return nil
+	}
+	causeKey, err := execution.context.NewString("cause")
+	if err != nil {
+		return err
+	}
+	cause, found, err := execution.getProperty(options, memory.RefValue(causeKey))
+	if err != nil || !found {
+		return err
+	}
+	if err := execution.context.SetErrorCause(errorRef, cause); err != nil {
+		return err
+	}
+	return defineData(execution.context, errorRef, "cause", cause, true, false, true)
 }
 
 func builtinObjectCreate(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
@@ -1201,7 +1388,8 @@ func builtinObjectCreate(execution *execution, _ memory.Ref, _ memory.Function, 
 }
 
 func builtinObjectDefineProperty(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
-	object, err := requireObjectLike(execution.context, argument(arguments, 0), "Object.defineProperty target")
+	target := argument(arguments, 0)
+	object, err := requireObjectLike(execution.context, target, "Object.defineProperty target")
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1209,12 +1397,12 @@ func builtinObjectDefineProperty(execution *execution, _ memory.Ref, _ memory.Fu
 	if err != nil {
 		return memory.Value{}, err
 	}
-	descriptor, err := toPropertyDescriptor(execution, argument(arguments, 2))
+	ok, err := execution.definePropertyValue(target, name, argument(arguments, 2), true)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	if err := execution.context.DefineProperty(object, name, descriptor); err != nil {
-		return memory.Value{}, err
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: defineProperty rejected", ErrOperandType)
 	}
 	return memory.RefValue(object), nil
 }
@@ -1420,7 +1608,8 @@ func (execution *execution) globalConstructorPrototype(name string) (memory.Valu
 }
 
 func builtinObjectSetPrototypeOf(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
-	object, err := requireObjectLike(execution.context, argument(arguments, 0), "Object.setPrototypeOf target")
+	target := argument(arguments, 0)
+	object, err := requireObjectLike(execution.context, target, "Object.setPrototypeOf target")
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1430,8 +1619,12 @@ func builtinObjectSetPrototypeOf(execution *execution, _ memory.Ref, _ memory.Fu
 			return memory.Value{}, err
 		}
 	}
-	if err := execution.context.SetPrototype(object, prototype); err != nil {
+	ok, err := execution.setPrototypeOfValue(target, prototype, true)
+	if err != nil {
 		return memory.Value{}, err
+	}
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: setPrototypeOf rejected", ErrOperandType)
 	}
 	return memory.RefValue(object), nil
 }

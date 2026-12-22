@@ -2185,7 +2185,46 @@ func requireKind(context *TaskContext, value memory.Value, kind memory.HeapKind,
 }
 
 func requireCallable(context *TaskContext, value memory.Value) (memory.Ref, error) {
-	return requireKind(context, value, memory.HeapFunction, "callback")
+	if !value.IsRef() {
+		return memory.Ref{}, fmt.Errorf("%w: callback must be a Function", ErrNotCallable)
+	}
+	ref := value.Ref()
+	kind, err := context.HeapKind(ref)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	if kind == memory.HeapFunction {
+		return ref, nil
+	}
+	if kind == memory.HeapObject {
+		current := ref
+		seen := make(map[memory.Ref]bool, 4)
+		for !seen[current] {
+			seen[current] = true
+			target, handler, proxy, proxyErr := context.ProxyPair(current, proxyTargetProperty, proxyHandlerProperty)
+			if proxyErr != nil || !proxy {
+				break
+			}
+			if target.Kind() == memory.ValueNull || handler.Kind() == memory.ValueNull {
+				return memory.Ref{}, fmt.Errorf("%w: Cannot perform operation on a Proxy that has been revoked", ErrOperandType)
+			}
+			if !target.IsRef() {
+				break
+			}
+			targetKind, kindErr := context.HeapKind(target.Ref())
+			if kindErr != nil {
+				return memory.Ref{}, kindErr
+			}
+			if targetKind == memory.HeapFunction {
+				return ref, nil
+			}
+			if targetKind != memory.HeapObject {
+				break
+			}
+			current = target.Ref()
+		}
+	}
+	return memory.Ref{}, fmt.Errorf("%w: callback must be a Function", ErrNotCallable)
 }
 
 func requireString(context *TaskContext, value memory.Value) (string, error) {

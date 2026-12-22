@@ -55,3 +55,42 @@ func (realm *Realm) globalEval(context *browserruntime.TaskContext, _ memory.Val
 	}
 	return realm.interpreter.CallWithoutCheckpoint(context, loaded.Entry, memory.RefValue(realm.bindings.window))
 }
+
+func (realm *Realm) compileDynamicFunction(context *browserruntime.TaskContext, params, body string) (memory.Ref, error) {
+	source := "(function anonymous(" + params + "\n) {\n" + body + "\n})"
+	if len(source) > maximumEvalSourceBytes {
+		return memory.Ref{}, fmt.Errorf("nativeengine: dynamic Function source exceeds %d bytes", maximumEvalSourceBytes)
+	}
+	if realm.evalDepth >= maximumEvalDepth {
+		return memory.Ref{}, fmt.Errorf("%w: dynamic Function nesting exceeds %d", browserruntime.ErrCallDepth, maximumEvalDepth)
+	}
+	realm.evalDepth++
+	defer func() { realm.evalDepth-- }()
+	realm.evaluations++
+	realm.sourceBytes += uint64(len(source))
+
+	image, err := compiler.CompileWithOptions(source, compiler.Options{AllowUnresolvedGlobals: true})
+	if err != nil {
+		msgRef, msgErr := context.NewString(err.Error())
+		if msgErr != nil {
+			return memory.Ref{}, msgErr
+		}
+		syntaxErr, errAlloc := context.NewError(memory.ErrorSyntax, memory.RefValue(msgRef))
+		if errAlloc != nil {
+			return memory.Ref{}, errAlloc
+		}
+		return memory.Ref{}, browserruntime.Throw(memory.RefValue(syntaxErr))
+	}
+	loaded, err := program.Load(context, image, memory.RefValue(realm.active.Global))
+	if err != nil {
+		return memory.Ref{}, fmt.Errorf("nativeengine: load dynamic Function source: %w", err)
+	}
+	value, err := realm.interpreter.CallWithoutCheckpoint(context, loaded.Entry, memory.RefValue(realm.bindings.window))
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	if !value.IsRef() {
+		return memory.Ref{}, fmt.Errorf("nativeengine: dynamic Function compilation did not produce a Function")
+	}
+	return value.Ref(), nil
+}
