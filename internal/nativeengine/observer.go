@@ -675,7 +675,7 @@ func observerTargets(context *browserruntime.TaskContext, observer memory.Value)
 	if !found || !value.IsRef() {
 		return memory.Ref{}, fmt.Errorf("nativeengine: observer lost its target roots")
 	}
-	if _, err := context.DerefArray(value.Ref()); err != nil {
+	if _, err := context.ArrayLength(value.Ref()); err != nil {
 		return memory.Ref{}, fmt.Errorf("nativeengine: observer target roots are invalid: %w", err)
 	}
 	return value.Ref(), nil

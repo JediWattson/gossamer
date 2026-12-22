@@ -36,6 +36,14 @@ type PhysicalStats struct {
 	WeakTargetUseBytes          uint64 `json:"weakTargetUseBytes"`
 	SemanticLookupIndexes       uint64 `json:"semanticLookupIndexes"`
 	SemanticLookupEntries       uint64 `json:"semanticLookupEntries"`
+	ShapeCount                  uint64 `json:"shapeCount"`
+	ShapeTableBytes             uint64 `json:"shapeTableBytes"`
+	ShapeTransitionEntries      uint64 `json:"shapeTransitionEntries"`
+	ContextLayoutCount          uint64 `json:"contextLayoutCount"`
+	ContextLayoutBytes          uint64 `json:"contextLayoutBytes"`
+	ContextTransitionEntries    uint64 `json:"contextTransitionEntries"`
+	OverflowRefEntries          uint64 `json:"overflowRefEntries"`
+	OverflowRefBytes            uint64 `json:"overflowRefBytes"`
 	// ObjectEdge and ObjectRegion fields are retained in the profile schema so
 	// old baselines remain comparable. They stay zero now that typed payloads,
 	// rather than a shadow ledger graph, own the complete heap topology.
@@ -127,7 +135,7 @@ func (store *Store) PhysicalStats() PhysicalStats {
 				result.FunctionCodeBytes += uniqueSliceCapacityBytes(slot.function().Code, functionCodeStorage)
 				result.FunctionSourceLocationBytes += uniqueSliceCapacityBytes(slot.function().Locations.storage(), functionLocationStorage)
 				result.FunctionConstantBytes += uniqueSliceCapacityBytes(slot.function().Constants, functionConstantStorage)
-				result.FunctionCaptureBytes += sliceCapacityBytes(slot.function().Captures)
+				result.FunctionCaptureBytes += sliceCapacityBytes(slot.function().captures)
 			}
 		}
 	}
@@ -140,7 +148,29 @@ func (store *Store) PhysicalStats() PhysicalStats {
 	result.ReservedTypedPayloadBytes = typedPayloads.reservedBytes
 	result.OccupiedTypedPayloadBytes = typedPayloads.occupiedBytes
 	result.PayloadBytes += typedPayloads.reservedBytes
-	result.AttributedBytes = result.ReservedSlotBytes + result.PayloadBytes + result.FreeListBytes + result.WeakTargetUseBytes
+	result.ShapeCount = uint64(len(store.shapes))
+	result.ShapeTableBytes = sliceCapacityBytes(store.shapes)
+	for index := range store.shapes {
+		shape := &store.shapes[index]
+		result.ShapeTableBytes += sliceCapacityBytes(shape.props)
+		result.ShapeTransitionEntries += uint64(len(shape.transitions)) + uint64(len(shape.semanticTransitions))
+	}
+	result.ContextLayoutCount = uint64(len(store.contextLayouts))
+	result.ContextLayoutBytes = sliceCapacityBytes(store.contextLayouts)
+	for index := range store.contextLayouts {
+		layout := &store.contextLayouts[index]
+		result.ContextLayoutBytes += sliceCapacityBytes(layout.bindings)
+		result.ContextTransitionEntries += uint64(len(layout.transitions)) + uint64(len(layout.semanticTransitions))
+	}
+	result.OverflowRefEntries = uint64(len(store.overflowRefs))
+	result.OverflowRefBytes = sliceCapacityBytes(store.overflowRefs)
+	result.AttributedBytes = result.ReservedSlotBytes +
+		result.PayloadBytes +
+		result.FreeListBytes +
+		result.WeakTargetUseBytes +
+		result.ShapeTableBytes +
+		result.ContextLayoutBytes +
+		result.OverflowRefBytes
 	return result
 }
 
@@ -162,9 +192,9 @@ func slotPayloadCapacityBytes(slot *Slot, functionStorage map[unsafe.Pointer]str
 		bytes += uniqueSliceCapacityBytes(slot.function().Code, functionStorage)
 		bytes += uniqueSliceCapacityBytes(slot.function().Locations.storage(), functionStorage)
 		bytes += uniqueSliceCapacityBytes(slot.function().Constants, functionStorage)
-		bytes += sliceCapacityBytes(slot.function().Captures)
+		bytes += sliceCapacityBytes(slot.function().captures)
 	case HeapPromise:
-		bytes += sliceCapacityBytes(slot.promise().Reactions)
+		bytes += sliceCapacityBytes(slot.promise().reactions)
 	case HeapBigInt:
 		bytes += uint64(cap(slot.bigInt().Magnitude))
 	case HeapArrayBuffer:
@@ -174,7 +204,7 @@ func slotPayloadCapacityBytes(slot *Slot, functionStorage map[unsafe.Pointer]str
 	case HeapSet:
 		bytes += sliceCapacityBytes(slot.nativeSet().values)
 	case HeapError:
-		bytes += sliceCapacityBytes(slot.errorObject().Errors)
+		bytes += sliceCapacityBytes(slot.errorObject().errors)
 	case HeapWeakMap:
 		bytes += sliceCapacityBytes(slot.weakMap().Entries)
 	case HeapWeakSet:

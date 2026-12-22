@@ -1,6 +1,9 @@
 package runtime
 
-import "bytes"
+import (
+	"bytes"
+	"sync/atomic"
+)
 
 const defaultBytecodeCacheLimit = 4 * 1024
 
@@ -14,6 +17,7 @@ type cachedBytecode struct {
 	key          bytecodeCacheKey
 	code         []byte
 	instructions []Instruction
+	propertyIC   []atomic.Uint64
 	referenced   bool
 }
 
@@ -71,6 +75,7 @@ func (interpreter *Interpreter) loadProgramWithHash(code []byte, codeHash uint64
 		key:          key,
 		code:         code,
 		instructions: instructions,
+		propertyIC:   make([]atomic.Uint64, len(instructions)),
 		referenced:   true,
 	}
 	interpreter.admitProgramLocked(cached)

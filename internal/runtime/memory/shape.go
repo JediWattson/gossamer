@@ -1,6 +1,10 @@
 package memory
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/JediWattson/gossamer/internal/runtime/ownership"
+)
 
 const (
 	objectHeaderNonExtensible uint8 = 1 << iota
@@ -74,15 +78,26 @@ type shapeTransitionKey struct {
 	flags uint8
 }
 
+type shapeSemanticTransitionKey struct {
+	key   propertyKey
+	flags uint8
+}
+
+const internalProxyTargetPropertyName = "\x00gossamer.proxy.target"
+
 // objectShape describes the shared property layout for objects following the
 // same property addition sequence. Shapes are append-only once created except
-// for outgoing transitions and a lazily materialized lookup map.
+// for outgoing transitions, a lazily materialized lookup map, and in-place
+// rebinding when every object referencing a dead task-local property name has
+// already been released.
 type objectShape struct {
-	parent      uint32
-	slotCount   uint32
-	props       []shapeProperty
-	transitions map[shapeTransitionKey]uint32
-	lookup      map[propertyKey]uint32
+	parent              uint32
+	slotCount           uint32
+	hasInternalProxy    bool
+	props               []shapeProperty
+	transitions         map[shapeTransitionKey]uint32
+	semanticTransitions map[shapeSemanticTransitionKey]uint32
+	lookup              map[propertyKey]uint32
 }
 
 var emptyObjectShape objectShape
@@ -116,12 +131,103 @@ func (store *Store) shapeAt(id uint32) *objectShape {
 	return &store.shapes[id]
 }
 
+func (store *Store) livePropertyKeyRegionLocked(ref Ref) (*Region, bool) {
+	if store == nil || len(store.regions) == 0 {
+		return nil, false
+	}
+	region, slot, err := store.slotLocked(ref)
+	if err != nil {
+		return nil, false
+	}
+	if slot.Kind != HeapString && slot.Kind != HeapSymbol {
+		return nil, false
+	}
+	return region, true
+}
+
+func (store *Store) shapeHasDeadNameLocked(shapeID uint32) bool {
+	if shapeID == 0 || uint64(shapeID) >= uint64(len(store.shapes)) {
+		return false
+	}
+	for _, prop := range store.shapes[shapeID].props {
+		if _, live := store.livePropertyKeyRegionLocked(prop.name); !live {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalPropertyNameForTransitionLocked returns an already-live canonical
+// String Ref from an existing semantic transition when reusing it preserves
+// region ownership and lifetime invariants without introducing cross-peer-region
+// edges.
+func (store *Store) canonicalPropertyNameForTransitionLocked(owner ownership.OwnerID, targetRegion *Region, parentID uint32, fallbackName Ref, key propertyKey, flags uint8) Ref {
+	if store == nil || key.kind != HeapString || targetRegion == nil {
+		return fallbackName
+	}
+	store.ensureShapesInitializedLocked()
+	if uint64(parentID) >= uint64(len(store.shapes)) {
+		return fallbackName
+	}
+	parent := &store.shapes[parentID]
+	candID, exists := parent.semanticTransitions[shapeSemanticTransitionKey{key: key, flags: flags}]
+	if !exists || candID == 0 || uint64(candID) >= uint64(len(store.shapes)) {
+		return fallbackName
+	}
+	cand := &store.shapes[candID]
+	if len(cand.props) != len(parent.props)+1 {
+		return fallbackName
+	}
+	candName := cand.props[len(parent.props)].name
+	if candName == fallbackName {
+		return fallbackName
+	}
+	candRegion, live := store.livePropertyKeyRegionLocked(candName)
+	if !live {
+		return fallbackName
+	}
+	if candName.Region == fallbackName.Region {
+		return candName
+	}
+	if fallbackName.Region == targetRegion.ID &&
+		candRegion.State == RegionPrivate &&
+		candRegion.Owner == owner &&
+		candRegion.Lifetime > targetRegion.Lifetime {
+		return candName
+	}
+	return fallbackName
+}
+
 func (store *Store) transitionShapeLocked(parentID uint32, name Ref, key propertyKey, flags uint8) uint32 {
 	store.ensureShapesInitializedLocked()
 	parent := &store.shapes[parentID]
 	tKey := shapeTransitionKey{name: name, flags: flags}
 	if nextID, exists := parent.transitions[tKey]; exists {
 		return nextID
+	}
+	sKey := shapeSemanticTransitionKey{key: key, flags: flags}
+	if candID, exists := parent.semanticTransitions[sKey]; exists && store.shapeHasDeadNameLocked(candID) {
+		cand := &store.shapes[candID]
+		last := len(parent.props)
+		if len(cand.props) == last+1 {
+			oldName := cand.props[last].name
+			delete(parent.transitions, shapeTransitionKey{name: oldName, flags: flags})
+			copy(cand.props, parent.props)
+			cand.props[last] = shapeProperty{
+				name:   name,
+				key:    key,
+				offset: parent.slotCount,
+				flags:  flags,
+			}
+			cand.hasInternalProxy = parent.hasInternalProxy || (key.kind == HeapString && key.text == internalProxyTargetPropertyName)
+			cand.lookup = nil
+			clear(cand.transitions)
+			if parent.transitions == nil {
+				parent.transitions = make(map[shapeTransitionKey]uint32, 4)
+			}
+			parent.transitions[tKey] = candID
+			return candID
+		}
 	}
 	prop := shapeProperty{
 		name:   name,
@@ -133,15 +239,30 @@ func (store *Store) transitionShapeLocked(parentID uint32, name Ref, key propert
 	copy(props, parent.props)
 	props[len(parent.props)] = prop
 	nextID := uint32(len(store.shapes))
+	hasProxy := parent.hasInternalProxy || (key.kind == HeapString && key.text == internalProxyTargetPropertyName)
 	store.shapes = append(store.shapes, objectShape{
-		parent:    parentID,
-		slotCount: parent.slotCount + prop.valueCount(),
-		props:     props,
+		parent:           parentID,
+		slotCount:        parent.slotCount + prop.valueCount(),
+		hasInternalProxy: hasProxy,
+		props:            props,
 	})
-	if store.shapes[parentID].transitions == nil {
-		store.shapes[parentID].transitions = make(map[shapeTransitionKey]uint32, 4)
+	parent = &store.shapes[parentID]
+	if parent.transitions == nil {
+		parent.transitions = make(map[shapeTransitionKey]uint32, 4)
 	}
-	store.shapes[parentID].transitions[tKey] = nextID
+	parent.transitions[tKey] = nextID
+	if parent.semanticTransitions == nil {
+		parent.semanticTransitions = make(map[shapeSemanticTransitionKey]uint32, 4)
+	}
+	if prevID, exists := parent.semanticTransitions[sKey]; !exists {
+		parent.semanticTransitions[sKey] = nextID
+	} else if newRegion, newLive := store.livePropertyKeyRegionLocked(name); newLive {
+		prevShape := &store.shapes[prevID]
+		prevRegion, prevLive := store.livePropertyKeyRegionLocked(prevShape.props[len(prevShape.props)-1].name)
+		if !prevLive || newRegion.Lifetime > prevRegion.Lifetime {
+			parent.semanticTransitions[sKey] = nextID
+		}
+	}
 	return nextID
 }
 
@@ -272,6 +393,26 @@ func (store *Store) rebuildObjectHeaderShapeLocked(header *objectHeader, skipInd
 
 func objectHeaderStorageEmpty(header objectHeader) bool {
 	return header.prototype == compactUndefined && len(header.values) == 0 && header.shape == 0 && header.flags == 0
+}
+
+func (store *Store) shapePropMatchesKeySlotLocked(prop shapeProperty, keyRef Ref, keySlot *Slot) bool {
+	if prop.name == keyRef {
+		return true
+	}
+	if keySlot.Kind == HeapString {
+		return prop.key.kind == HeapString && prop.key.text == keySlot.stringObject().Text
+	}
+	if keySlot.Kind == HeapSymbol {
+		return prop.key.kind == HeapSymbol && prop.key.symbol == keySlot.symbol().ID
+	}
+	return false
+}
+
+func propertyKeyFromValidSlot(keySlot *Slot) propertyKey {
+	if keySlot.Kind == HeapSymbol {
+		return propertyKey{kind: HeapSymbol, symbol: keySlot.symbol().ID}
+	}
+	return propertyKey{kind: HeapString, text: keySlot.stringObject().Text}
 }
 
 func objectHeaderForSlot(slot *Slot) (*objectHeader, bool) {

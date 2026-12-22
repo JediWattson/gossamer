@@ -65,6 +65,7 @@ type TaskContext struct {
 	nativeRoots          [][]memory.Ref
 	pinNativeAllocations bool
 	stringIntern         *taskStringIntern
+	protoIC              *[protoICTableSize]protoICSlot
 }
 
 func (context *TaskContext) beginNativeRoots() bool {
@@ -207,6 +208,20 @@ func (context *TaskContext) DerefObjectHeader(ref memory.Ref) (memory.ObjectHead
 	return context.Realm.store.DerefObjectHeader(context.Owner, ref)
 }
 
+func (context *TaskContext) CheckObjectLike(ref memory.Ref) error {
+	if context == nil || context.Realm == nil {
+		return fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.CheckObjectLike(context.Owner, ref)
+}
+
+func (context *TaskContext) ObjectPrototype(ref memory.Ref) (memory.Value, error) {
+	if context == nil || context.Realm == nil {
+		return memory.Value{}, fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.ObjectPrototype(context.Owner, ref)
+}
+
 func (context *TaskContext) SetPrototype(object memory.Ref, prototype memory.Value) error {
 	if context == nil || context.Realm == nil {
 		return fmt.Errorf("runtime: nil task context")
@@ -249,6 +264,34 @@ func (context *TaskContext) ResolvePropertyDescriptor(object, name memory.Ref) (
 	return context.Realm.store.ResolvePropertyDescriptor(context.Owner, object, name)
 }
 
+func (context *TaskContext) ProxyPair(ref memory.Ref, targetName, handlerName string) (memory.Value, memory.Value, bool, error) {
+	if context == nil || context.Realm == nil {
+		return memory.Value{}, memory.Value{}, false, fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.ProxyPair(context.Owner, ref, targetName, handlerName)
+}
+
+func (context *TaskContext) TryGetPropertyIC(baseRef, keyRef memory.Ref, ownHint uint64, protoHint *memory.ProtoPropertyIC) (memory.Value, bool, uint64, bool, error) {
+	if context == nil || context.Realm == nil {
+		return memory.Value{}, false, ownHint, true, fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.TryGetPropertyIC(context.Owner, baseRef, keyRef, ownHint, protoHint)
+}
+
+func (context *TaskContext) SetOwnPropertyIC(object, name memory.Ref, value memory.Value, transitionHint uint64) (uint64, error) {
+	if context == nil || context.Realm == nil {
+		return transitionHint, fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.SetOwnPropertyIC(context.Owner, object, name, value, transitionHint)
+}
+
+func (context *TaskContext) TrySetPropertyIC(baseRef, keyRef memory.Ref, value memory.Value, ownHint uint64) (uint64, bool, error) {
+	if context == nil || context.Realm == nil {
+		return ownHint, true, fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.TrySetPropertyIC(context.Owner, baseRef, keyRef, value, ownHint)
+}
+
 func (context *TaskContext) DefineProperty(object, name memory.Ref, descriptor memory.Property) error {
 	if context == nil || context.Realm == nil {
 		return fmt.Errorf("runtime: nil task context")
@@ -279,6 +322,13 @@ func (context *TaskContext) DerefArray(ref memory.Ref) (memory.Array, error) {
 		return memory.Array{}, fmt.Errorf("runtime: nil task context")
 	}
 	return context.Realm.store.DerefArray(context.Owner, ref)
+}
+
+func (context *TaskContext) ArrayLength(ref memory.Ref) (uint32, error) {
+	if context == nil || context.Realm == nil {
+		return 0, fmt.Errorf("runtime: nil task context")
+	}
+	return context.Realm.store.ArrayLength(context.Owner, ref)
 }
 
 func (context *TaskContext) ArrayElement(array memory.Ref, index uint32) (memory.Value, bool, error) {

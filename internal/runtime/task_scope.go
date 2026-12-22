@@ -34,6 +34,7 @@ func (context *TaskContext) WithMemoryRegion(region memory.RegionID, intrinsics 
 		stack:        context.stack,
 		jobs:         context.jobs,
 		stringIntern: context.stringIntern,
+		protoIC:      context.protoIC,
 	}, nil
 }
 
@@ -66,5 +67,6 @@ func (context *TaskContext) WithBorrowedRealmMemoryRegion(region memory.RegionID
 		stack:        context.stack,
 		jobs:         context.jobs,
 		stringIntern: context.stringIntern,
+		protoIC:      context.protoIC,
 	}, nil
 }

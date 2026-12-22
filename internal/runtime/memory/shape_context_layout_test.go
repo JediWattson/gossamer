@@ -2,9 +2,12 @@ package memory
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"testing"
 	"unsafe"
+
+	"github.com/JediWattson/gossamer/internal/runtime/ownership"
 )
 
 func TestCompactInternalPayloadSizes(t *testing.T) {
@@ -19,6 +22,18 @@ func TestCompactInternalPayloadSizes(t *testing.T) {
 	}
 	if size := unsafe.Sizeof(compactMapEntry{}); size != 16 {
 		t.Fatalf("compactMapEntry size = %d, want 16", size)
+	}
+	if size := unsafe.Sizeof(functionStorage{}); size != 184 {
+		t.Fatalf("functionStorage size = %d, want 184", size)
+	}
+	if size := unsafe.Sizeof(promiseStorage{}); size != 80 {
+		t.Fatalf("promiseStorage size = %d, want 80", size)
+	}
+	if size := unsafe.Sizeof(compactPromiseReaction{}); size != 24 {
+		t.Fatalf("compactPromiseReaction size = %d, want 24", size)
+	}
+	if size := unsafe.Sizeof(errorStorage{}); size != 96 {
+		t.Fatalf("errorStorage size = %d, want 96", size)
 	}
 }
 
@@ -155,6 +170,130 @@ func TestSharedContextLayoutsDeduplicateAndPreserveTDZ(t *testing.T) {
 		} else if yErr == nil {
 			t.Fatalf("ctx[%d].y expected TDZ error, got (%#v, %t)", i, yVal, found)
 		}
+	}
+	if err := store.CheckInvariants(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestShapesAndContextLayoutsStayBoundedAcrossTaskRegionsAndDistinctStringRefs(t *testing.T) {
+	t.Parallel()
+
+	store := NewStore(nil)
+	defer store.Close()
+	owner := lookupTestOwner(3003)
+	realmRegion := lookupTestRegion(t, store, owner)
+	realmPayloadKey, err := store.AllocString(owner, realmRegion, "payload")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 40 sequential task scratch regions where each task allocates fresh
+	// HeapString refs for "id" and "label" and mixes in the persistent Realm
+	// "payload" key, then destroys the scratch region.
+	for task := 0; task < 40; task++ {
+		scratch, err := store.NewRegionWithLifetime(owner, ownership.OwnerTask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for item := 0; item < 5; item++ {
+			kID, _ := store.AllocString(owner, scratch, "id")
+			kLabel, _ := store.AllocString(owner, scratch, "label")
+			obj, err := store.AllocObject(owner, scratch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetProperty(owner, obj, kID, NumberValue(float64(item))); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetProperty(owner, obj, realmPayloadKey, BoolValue(item%2 == 0)); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetProperty(owner, obj, kLabel, NumberValue(float64(task))); err != nil {
+				t.Fatal(err)
+			}
+
+			bx, _ := store.AllocString(owner, scratch, "x")
+			by, _ := store.AllocString(owner, scratch, "y")
+			ctx, err := store.AllocContext(owner, scratch, NullValue())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.DeclareBinding(owner, ctx, bx, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.DeclareBinding(owner, ctx, by, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.InitializeBinding(owner, ctx, bx, NumberValue(float64(item))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.CheckInvariants(); err != nil {
+			t.Fatalf("task %d before destroy: %v", task, err)
+		}
+		if err := store.DestroyRegion(owner, scratch); err != nil {
+			t.Fatalf("task %d destroy: %v", task, err)
+		}
+	}
+
+	// Once a persistent Realm object establishes the same shape, subsequent task
+	// objects share the exact Realm shape ID directly.
+	realmIDKey, _ := store.AllocString(owner, realmRegion, "id")
+	realmLabelKey, _ := store.AllocString(owner, realmRegion, "label")
+	realmObj, err := store.AllocObject(owner, realmRegion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.SetProperty(owner, realmObj, realmIDKey, NumberValue(1))
+	_ = store.SetProperty(owner, realmObj, realmPayloadKey, BoolValue(true))
+	_ = store.SetProperty(owner, realmObj, realmLabelKey, NumberValue(2))
+
+	scratch, err := store.NewRegionWithLifetime(owner, ownership.OwnerTask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskIDKey, _ := store.AllocString(owner, scratch, "id")
+	taskPayloadKey, _ := store.AllocString(owner, scratch, "payload")
+	taskLabelKey, _ := store.AllocString(owner, scratch, "label")
+	taskObj, _ := store.AllocObject(owner, scratch)
+	_ = store.SetProperty(owner, taskObj, taskIDKey, NumberValue(10))
+	_ = store.SetProperty(owner, taskObj, taskPayloadKey, BoolValue(false))
+	_ = store.SetProperty(owner, taskObj, taskLabelKey, NumberValue(20))
+
+	store.mutex.Lock()
+	_, realmSlot, _ := store.slotLocked(realmObj)
+	_, taskSlot, _ := store.slotLocked(taskObj)
+	realmShape := realmSlot.object().header.shape
+	taskShape := taskSlot.object().header.shape
+	shapeCount := len(store.shapes)
+	layoutCount := len(store.contextLayouts)
+	store.mutex.Unlock()
+
+	if taskShape != realmShape {
+		t.Fatalf("task object shape %d != realm object shape %d", taskShape, realmShape)
+	}
+	if shapeCount > 8 {
+		t.Fatalf("unbounded shape growth across 40 tasks: got %d shapes", shapeCount)
+	}
+	if layoutCount != 3 {
+		t.Fatalf("context layout count across 40 tasks = %d, want 3", layoutCount)
+	}
+	if err := store.DestroyRegion(owner, scratch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify PhysicalStats attributes shape, context-layout, and overflow-ref tables.
+	store.mutex.Lock()
+	_ = store.packRefLocked(Ref{Region: math.MaxUint64, Slot: 1, Gen: 1})
+	store.mutex.Unlock()
+	phys := store.PhysicalStats()
+	if phys.ShapeCount == 0 || phys.ShapeTableBytes == 0 || phys.ContextLayoutCount == 0 || phys.ContextLayoutBytes == 0 || phys.OverflowRefEntries != 1 || phys.OverflowRefBytes == 0 {
+		t.Fatalf("PhysicalStats missing table attribution: %#v", phys)
+	}
+	expectedAttributed := phys.ReservedSlotBytes + phys.PayloadBytes + phys.FreeListBytes + phys.WeakTargetUseBytes + phys.ShapeTableBytes + phys.ContextLayoutBytes + phys.OverflowRefBytes
+	if phys.AttributedBytes != expectedAttributed {
+		t.Fatalf("AttributedBytes = %d, want %d", phys.AttributedBytes, expectedAttributed)
 	}
 	if err := store.CheckInvariants(); err != nil {
 		t.Fatal(err)

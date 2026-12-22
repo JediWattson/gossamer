@@ -69,10 +69,11 @@ func (store *Store) addPromiseReactionLocked(owner ownership.OwnerID, promise Re
 		}
 		linked = append(linked, value)
 	}
-	reaction.OnFulfilled = linked[0]
-	reaction.OnRejected = linked[1]
-	reaction.Downstream = linked[2]
-	slot.promise().Reactions = append(slot.promise().Reactions, reaction)
+	slot.promise().reactions = append(slot.promise().reactions, compactPromiseReaction{
+		onFulfilled: store.packValueLocked(linked[0]),
+		onRejected:  store.packValueLocked(linked[1]),
+		downstream:  store.packValueLocked(linked[2]),
+	})
 	return nil
 }
 
@@ -115,7 +116,7 @@ func (store *Store) settlePromiseLocked(owner ownership.OwnerID, promise Ref, st
 		return err
 	}
 	slot.promise().State = state
-	slot.promise().Result = result
+	slot.promise().result = store.packValueLocked(result)
 	return nil
 }
 
@@ -158,8 +159,9 @@ func (store *Store) DrainPromiseReactions(owner ownership.OwnerID, promise Ref) 
 	if slot.promise().State == PromisePending {
 		return PromiseSettlement{}, ErrPromisePending
 	}
-	values := make([]Value, 0, len(slot.promise().Reactions)*3)
-	for _, reaction := range slot.promise().Reactions {
+	reactions := store.unpackPromiseReactionsLocked(slot.promise().reactions)
+	values := make([]Value, 0, len(reactions)*3)
+	for _, reaction := range reactions {
 		values = append(values, reaction.OnFulfilled, reaction.OnRejected, reaction.Downstream)
 	}
 	unlinked := make([]Value, 0, len(values))
@@ -174,10 +176,10 @@ func (store *Store) DrainPromiseReactions(owner ownership.OwnerID, promise Ref) 
 	}
 	settlement := PromiseSettlement{
 		State:     slot.promise().State,
-		Result:    slot.promise().Result,
-		Reactions: append([]PromiseReaction(nil), slot.promise().Reactions...),
+		Result:    store.unpackValueLocked(slot.promise().result),
+		Reactions: reactions,
 	}
-	slot.promise().Reactions = nil
+	slot.promise().reactions = nil
 	return settlement, nil
 }
 

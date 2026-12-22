@@ -122,7 +122,7 @@ func (store *Store) allocBytecodeClosure(owner ownership.OwnerID, regionID Regio
 	if templateSlot.Kind != HeapFunction || templateSlot.function().Kind != FunctionBytecode {
 		return Ref{}, fmt.Errorf("%w: template %s is not bytecode", ErrInvalidFunction, template)
 	}
-	templateFunction := loadFunction(*templateSlot.function())
+	templateFunction := store.loadFunctionLocked(*templateSlot.function())
 	function := Function{
 		Kind:          FunctionBytecode,
 		Name:          templateFunction.Name,
@@ -179,7 +179,7 @@ func (store *Store) LoadFunction(owner ownership.OwnerID, ref Ref) (Function, er
 	if slot.Kind != HeapFunction {
 		return Function{}, typeError(ref, slot.Kind, HeapFunction)
 	}
-	return loadFunction(*slot.function()), nil
+	return store.loadFunctionLocked(*slot.function()), nil
 }
 
 func (store *Store) SetFunctionLocations(owner ownership.OwnerID, ref Ref, locations []SourceSpan) error {
@@ -274,7 +274,7 @@ func (store *Store) initializeFunctionLocked(owner ownership.OwnerID, ref Ref, f
 	if shareConstants {
 		function.Constants = originalConstants
 	}
-	*slot.function() = storeFunction(function, shareExecutable, shareConstants)
+	*slot.function() = store.storeFunctionLocked(function, shareExecutable, shareConstants)
 	slot.function().header.prototype = compactNull
 	store.stats.LiveBytes += uint64(len(slot.function().Code)) + slot.function().Locations.StorageBytes()
 	return nil

@@ -1,6 +1,10 @@
 package memory
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/JediWattson/gossamer/internal/runtime/ownership"
+)
 
 type contextBindingDescriptor struct {
 	name     Ref
@@ -23,14 +27,21 @@ type contextTransitionKey struct {
 	indirect bool
 }
 
+type contextSemanticTransitionKey struct {
+	text     string
+	mutable  bool
+	indirect bool
+}
+
 // contextLayout describes the shared lexical slot layout for Context records
 // following the same binding declaration sequence.
 type contextLayout struct {
-	parent      uint32
-	slotCount   uint32
-	bindings    []contextBindingDescriptor
-	transitions map[contextTransitionKey]uint32
-	lookup      map[string]uint32
+	parent              uint32
+	slotCount           uint32
+	bindings            []contextBindingDescriptor
+	transitions         map[contextTransitionKey]uint32
+	semanticTransitions map[contextSemanticTransitionKey]uint32
+	lookup              map[string]uint32
 }
 
 // contextStorage is the compact internal HeapContext payload stored in
@@ -58,12 +69,96 @@ func (store *Store) contextLayoutAt(id uint32) *contextLayout {
 	return &store.contextLayouts[id]
 }
 
+func (store *Store) liveBindingNameRegionLocked(ref Ref) (*Region, bool) {
+	if store == nil || len(store.regions) == 0 {
+		return nil, false
+	}
+	region, slot, err := store.slotLocked(ref)
+	if err != nil || slot.Kind != HeapString {
+		return nil, false
+	}
+	return region, true
+}
+
+func (store *Store) contextLayoutHasDeadNameLocked(layoutID uint32) bool {
+	if layoutID == 0 || uint64(layoutID) >= uint64(len(store.contextLayouts)) {
+		return false
+	}
+	for _, desc := range store.contextLayouts[layoutID].bindings {
+		if _, live := store.liveBindingNameRegionLocked(desc.name); !live {
+			return true
+		}
+	}
+	return false
+}
+
+func (store *Store) canonicalBindingNameForTransitionLocked(owner ownership.OwnerID, targetRegion *Region, parentID uint32, fallbackName Ref, text string, mutable, indirect bool) Ref {
+	if store == nil || targetRegion == nil {
+		return fallbackName
+	}
+	store.ensureContextLayoutsInitializedLocked()
+	if uint64(parentID) >= uint64(len(store.contextLayouts)) {
+		return fallbackName
+	}
+	parent := &store.contextLayouts[parentID]
+	candID, exists := parent.semanticTransitions[contextSemanticTransitionKey{text: text, mutable: mutable, indirect: indirect}]
+	if !exists || candID == 0 || uint64(candID) >= uint64(len(store.contextLayouts)) {
+		return fallbackName
+	}
+	cand := &store.contextLayouts[candID]
+	if len(cand.bindings) != len(parent.bindings)+1 {
+		return fallbackName
+	}
+	candName := cand.bindings[len(parent.bindings)].name
+	if candName == fallbackName {
+		return fallbackName
+	}
+	candRegion, live := store.liveBindingNameRegionLocked(candName)
+	if !live {
+		return fallbackName
+	}
+	if candName.Region == fallbackName.Region {
+		return candName
+	}
+	if fallbackName.Region == targetRegion.ID &&
+		candRegion.State == RegionPrivate &&
+		candRegion.Owner == owner &&
+		candRegion.Lifetime > targetRegion.Lifetime {
+		return candName
+	}
+	return fallbackName
+}
+
 func (store *Store) transitionContextLayoutLocked(parentID uint32, name Ref, text string, mutable, indirect bool) uint32 {
 	store.ensureContextLayoutsInitializedLocked()
 	parent := &store.contextLayouts[parentID]
 	tKey := contextTransitionKey{name: name, mutable: mutable, indirect: indirect}
 	if nextID, exists := parent.transitions[tKey]; exists {
 		return nextID
+	}
+	sKey := contextSemanticTransitionKey{text: text, mutable: mutable, indirect: indirect}
+	if candID, exists := parent.semanticTransitions[sKey]; exists && store.contextLayoutHasDeadNameLocked(candID) {
+		cand := &store.contextLayouts[candID]
+		last := len(parent.bindings)
+		if len(cand.bindings) == last+1 {
+			oldName := cand.bindings[last].name
+			delete(parent.transitions, contextTransitionKey{name: oldName, mutable: mutable, indirect: indirect})
+			copy(cand.bindings, parent.bindings)
+			cand.bindings[last] = contextBindingDescriptor{
+				name:     name,
+				text:     text,
+				offset:   parent.slotCount,
+				mutable:  mutable,
+				indirect: indirect,
+			}
+			cand.lookup = nil
+			clear(cand.transitions)
+			if parent.transitions == nil {
+				parent.transitions = make(map[contextTransitionKey]uint32, 4)
+			}
+			parent.transitions[tKey] = candID
+			return candID
+		}
 	}
 	desc := contextBindingDescriptor{
 		name:     name,
@@ -81,10 +176,23 @@ func (store *Store) transitionContextLayoutLocked(parentID uint32, name Ref, tex
 		slotCount: parent.slotCount + desc.valueCount(),
 		bindings:  bindings,
 	})
-	if store.contextLayouts[parentID].transitions == nil {
-		store.contextLayouts[parentID].transitions = make(map[contextTransitionKey]uint32, 4)
+	parent = &store.contextLayouts[parentID]
+	if parent.transitions == nil {
+		parent.transitions = make(map[contextTransitionKey]uint32, 4)
 	}
-	store.contextLayouts[parentID].transitions[tKey] = nextID
+	parent.transitions[tKey] = nextID
+	if parent.semanticTransitions == nil {
+		parent.semanticTransitions = make(map[contextSemanticTransitionKey]uint32, 4)
+	}
+	if prevID, exists := parent.semanticTransitions[sKey]; !exists {
+		parent.semanticTransitions[sKey] = nextID
+	} else if newRegion, newLive := store.liveBindingNameRegionLocked(name); newLive {
+		prevLayout := &store.contextLayouts[prevID]
+		prevRegion, prevLive := store.liveBindingNameRegionLocked(prevLayout.bindings[len(prevLayout.bindings)-1].name)
+		if !prevLive || newRegion.Lifetime > prevRegion.Lifetime {
+			parent.semanticTransitions[sKey] = nextID
+		}
+	}
 	return nextID
 }
 

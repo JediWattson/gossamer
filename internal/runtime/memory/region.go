@@ -245,20 +245,28 @@ func (store *Store) appendSlotReferences(values []Value, slot *Slot) []Value {
 		return values
 	}
 	if slot.Kind == HeapFunction {
-		values = append(values, slot.function().Name, slot.function().Environment)
-		if slot.function().ThisMode == FunctionThisLexical {
-			values = append(values, slot.function().LexicalThis)
+		fn := slot.function()
+		values = append(values, store.unpackValueLocked(fn.name), store.unpackValueLocked(fn.environment))
+		if fn.ThisMode == FunctionThisLexical {
+			values = append(values, store.unpackValueLocked(fn.lexicalThis))
 		}
-		values = append(values, slot.function().Constants...)
-		values = append(values, slot.function().Captures...)
+		values = append(values, fn.Constants...)
+		for _, packed := range fn.captures {
+			values = append(values, store.unpackValueLocked(packed))
+		}
 		return values
 	}
 	if slot.Kind == HeapPromise {
-		if slot.promise().State != PromisePending {
-			values = append(values, slot.promise().Result)
+		p := slot.promise()
+		if p.State != PromisePending {
+			values = append(values, store.unpackValueLocked(p.result))
 		}
-		for _, reaction := range slot.promise().Reactions {
-			values = append(values, reaction.OnFulfilled, reaction.OnRejected, reaction.Downstream)
+		for _, reaction := range p.reactions {
+			values = append(values,
+				store.unpackValueLocked(reaction.onFulfilled),
+				store.unpackValueLocked(reaction.onRejected),
+				store.unpackValueLocked(reaction.downstream),
+			)
 		}
 		return values
 	}
@@ -290,11 +298,14 @@ func (store *Store) appendSlotReferences(values []Value, slot *Slot) []Value {
 		return append(values, RefValue(slot.regExp().Pattern))
 	}
 	if slot.Kind == HeapError {
-		values = append(values, slot.errorObject().Message, slot.errorObject().Stack)
-		if slot.errorObject().HasCause {
-			values = append(values, slot.errorObject().Cause)
+		errObj := slot.errorObject()
+		values = append(values, store.unpackValueLocked(errObj.message), store.unpackValueLocked(errObj.stack))
+		if errObj.HasCause {
+			values = append(values, store.unpackValueLocked(errObj.cause))
 		}
-		values = append(values, slot.errorObject().Errors...)
+		for _, packed := range errObj.errors {
+			values = append(values, store.unpackValueLocked(packed))
+		}
 		return values
 	}
 	if slot.Kind == HeapIterator {
@@ -399,26 +410,28 @@ func (store *Store) rewriteSlotReferences(slot *Slot, replacements map[Ref]Ref) 
 			}
 		}
 	case HeapFunction:
-		slot.function().Name = rewriteValue(slot.function().Name)
-		slot.function().Environment = rewriteValue(slot.function().Environment)
-		if slot.function().ThisMode == FunctionThisLexical {
-			slot.function().LexicalThis = rewriteValue(slot.function().LexicalThis)
+		fn := slot.function()
+		fn.name = store.rewriteCompactValueLocked(fn.name, replacements)
+		fn.environment = store.rewriteCompactValueLocked(fn.environment, replacements)
+		if fn.ThisMode == FunctionThisLexical {
+			fn.lexicalThis = store.rewriteCompactValueLocked(fn.lexicalThis, replacements)
 		}
-		for index := range slot.function().Constants {
-			slot.function().Constants[index] = rewriteValue(slot.function().Constants[index])
+		for index := range fn.Constants {
+			fn.Constants[index] = rewriteValue(fn.Constants[index])
 		}
-		for index := range slot.function().Captures {
-			slot.function().Captures[index] = rewriteValue(slot.function().Captures[index])
+		for index := range fn.captures {
+			fn.captures[index] = store.rewriteCompactValueLocked(fn.captures[index], replacements)
 		}
 	case HeapPromise:
-		if slot.promise().State != PromisePending {
-			slot.promise().Result = rewriteValue(slot.promise().Result)
+		p := slot.promise()
+		if p.State != PromisePending {
+			p.result = store.rewriteCompactValueLocked(p.result, replacements)
 		}
-		for index := range slot.promise().Reactions {
-			reaction := &slot.promise().Reactions[index]
-			reaction.OnFulfilled = rewriteValue(reaction.OnFulfilled)
-			reaction.OnRejected = rewriteValue(reaction.OnRejected)
-			reaction.Downstream = rewriteValue(reaction.Downstream)
+		for index := range p.reactions {
+			reaction := &p.reactions[index]
+			reaction.onFulfilled = store.rewriteCompactValueLocked(reaction.onFulfilled, replacements)
+			reaction.onRejected = store.rewriteCompactValueLocked(reaction.onRejected, replacements)
+			reaction.downstream = store.rewriteCompactValueLocked(reaction.downstream, replacements)
 		}
 	case HeapSymbol:
 		slot.symbol().Description = rewriteValue(slot.symbol().Description)
@@ -436,13 +449,14 @@ func (store *Store) rewriteSlotReferences(slot *Slot, replacements map[Ref]Ref) 
 	case HeapRegExp:
 		slot.regExp().Pattern = rewriteRef(slot.regExp().Pattern)
 	case HeapError:
-		slot.errorObject().Message = rewriteValue(slot.errorObject().Message)
-		slot.errorObject().Stack = rewriteValue(slot.errorObject().Stack)
-		if slot.errorObject().HasCause {
-			slot.errorObject().Cause = rewriteValue(slot.errorObject().Cause)
+		errObj := slot.errorObject()
+		errObj.message = store.rewriteCompactValueLocked(errObj.message, replacements)
+		errObj.stack = store.rewriteCompactValueLocked(errObj.stack, replacements)
+		if errObj.HasCause {
+			errObj.cause = store.rewriteCompactValueLocked(errObj.cause, replacements)
 		}
-		for index := range slot.errorObject().Errors {
-			slot.errorObject().Errors[index] = rewriteValue(slot.errorObject().Errors[index])
+		for index := range errObj.errors {
+			errObj.errors[index] = store.rewriteCompactValueLocked(errObj.errors[index], replacements)
 		}
 	case HeapIterator:
 		slot.iterator().Target = rewriteRef(slot.iterator().Target)

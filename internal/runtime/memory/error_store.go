@@ -67,10 +67,10 @@ func (store *Store) setErrorStringLocked(owner ownership.OwnerID, ref Ref, value
 		return typeError(ref, slot.Kind, HeapError)
 	}
 	label := "Error message"
-	old := slot.errorObject().Message
+	old := store.unpackValueLocked(slot.errorObject().message)
 	if stack {
 		label = "Error stack"
-		old = slot.errorObject().Stack
+		old = store.unpackValueLocked(slot.errorObject().stack)
 	}
 	if err := store.validateOptionalTypedValueLocked(owner, value, HeapString, label, internal); err != nil {
 		return err
@@ -80,9 +80,9 @@ func (store *Store) setErrorStringLocked(owner ownership.OwnerID, ref Ref, value
 		return err
 	}
 	if stack {
-		slot.errorObject().Stack = value
+		slot.errorObject().stack = store.packValueLocked(value)
 	} else {
-		slot.errorObject().Message = value
+		slot.errorObject().message = store.packValueLocked(value)
 	}
 	return nil
 }
@@ -102,13 +102,13 @@ func (store *Store) SetErrorCause(owner ownership.OwnerID, ref Ref, cause Value)
 	}
 	old := Value{}
 	if slot.errorObject().HasCause {
-		old = slot.errorObject().Cause
+		old = store.unpackValueLocked(slot.errorObject().cause)
 	}
 	cause, err = store.replaceValueLocked(owner, region, slot, old, cause, false)
 	if err != nil {
 		return err
 	}
-	slot.errorObject().Cause = cause
+	slot.errorObject().cause = store.packValueLocked(cause)
 	slot.errorObject().HasCause = true
 	return nil
 }
@@ -129,10 +129,10 @@ func (store *Store) ClearErrorCause(owner ownership.OwnerID, ref Ref) error {
 	if !slot.errorObject().HasCause {
 		return nil
 	}
-	if _, err := store.replaceValueLocked(owner, region, slot, slot.errorObject().Cause, Value{}, false); err != nil {
+	if _, err := store.replaceValueLocked(owner, region, slot, store.unpackValueLocked(slot.errorObject().cause), Value{}, false); err != nil {
 		return err
 	}
-	slot.errorObject().Cause = Value{}
+	slot.errorObject().cause = compactUndefined
 	slot.errorObject().HasCause = false
 	return nil
 }
@@ -161,8 +161,9 @@ func (store *Store) setAggregateErrorsLocked(owner ownership.OwnerID, ref Ref, e
 	if err != nil {
 		return err
 	}
-	unlinked := make([]Value, 0, len(slot.errorObject().Errors))
-	for _, old := range slot.errorObject().Errors {
+	unlinked := make([]Value, 0, len(slot.errorObject().errors))
+	for _, oldPacked := range slot.errorObject().errors {
+		old := store.unpackValueLocked(oldPacked)
 		if _, err := store.replaceValueLocked(owner, region, slot, old, Value{}, internal); err != nil {
 			for index := len(unlinked) - 1; index >= 0; index-- {
 				_, _ = store.replaceValueLocked(owner, region, slot, Value{}, unlinked[index], true)
@@ -172,7 +173,14 @@ func (store *Store) setAggregateErrorsLocked(owner ownership.OwnerID, ref Ref, e
 		}
 		unlinked = append(unlinked, old)
 	}
-	slot.errorObject().Errors = append([]Value(nil), linked...)
+	var packedErrors []compactValue
+	if len(linked) > 0 {
+		packedErrors = make([]compactValue, len(linked))
+		for index, member := range linked {
+			packedErrors[index] = store.packValueLocked(member)
+		}
+	}
+	slot.errorObject().errors = packedErrors
 	return nil
 }
 
@@ -218,15 +226,21 @@ func (store *Store) initializeErrorLocked(owner ownership.OwnerID, ref Ref, valu
 		value.Cause = linked[next]
 		next++
 	}
-	value.Errors = append([]Value(nil), linked[next:]...)
+	var packedErrors []compactValue
+	if len(linked[next:]) > 0 {
+		packedErrors = make([]compactValue, len(linked[next:]))
+		for index, member := range linked[next:] {
+			packedErrors[index] = store.packValueLocked(member)
+		}
+	}
 	*slot.errorObject() = errorStorage{
 		header:   objectHeader{prototype: compactNull},
 		Kind:     value.Kind,
-		Message:  value.Message,
-		Stack:    value.Stack,
-		Cause:    value.Cause,
+		message:  store.packValueLocked(value.Message),
+		stack:    store.packValueLocked(value.Stack),
+		cause:    store.packValueLocked(value.Cause),
 		HasCause: value.HasCause,
-		Errors:   value.Errors,
+		errors:   packedErrors,
 	}
 	return nil
 }

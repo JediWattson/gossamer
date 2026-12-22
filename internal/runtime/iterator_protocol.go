@@ -133,7 +133,7 @@ func (execution *execution) closeIterator(iterator memory.Value) error {
 }
 
 func (execution *execution) appendIterableToArray(array memory.Ref, iterable memory.Value) error {
-	if _, err := execution.context.DerefArray(array); err != nil {
+	if _, err := execution.context.ArrayLength(array); err != nil {
 		return err
 	}
 	iterator, next, err := execution.getIteratorRecord(iterable)
@@ -178,12 +178,12 @@ func (execution *execution) appendIterableToArray(array memory.Ref, iterable mem
 		if !found {
 			value = memory.UndefinedValue()
 		}
-		snapshot, err := execution.context.DerefArray(array)
+		length, err := execution.context.ArrayLength(array)
 		if err != nil {
 			_ = execution.closeIterator(iterator)
 			return err
 		}
-		if err := execution.context.SetArrayElement(array, snapshot.Length, value); err != nil {
+		if err := execution.context.SetArrayElement(array, length, value); err != nil {
 			_ = execution.closeIterator(iterator)
 			return err
 		}

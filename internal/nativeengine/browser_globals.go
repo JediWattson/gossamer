@@ -378,7 +378,7 @@ func (realm *Realm) triggerAbortSignal(context *browserruntime.TaskContext, sign
 		return err
 	}
 	if found && listenersVal.IsRef() {
-		snapshot, err := context.DerefArray(listenersVal.Ref())
+		listenersLen, err := context.ArrayLength(listenersVal.Ref())
 		if err != nil {
 			return err
 		}
@@ -389,7 +389,7 @@ func (realm *Realm) triggerAbortSignal(context *browserruntime.TaskContext, sign
 		if err := defineData(context, signal, abortSignalListenersProperty, memory.RefValue(emptyListeners), true, false, true); err != nil {
 			return err
 		}
-		for index := uint32(0); index < snapshot.Length; index++ {
+		for index := uint32(0); index < listenersLen; index++ {
 			callback, exists, elemErr := context.ArrayElement(listenersVal.Ref(), index)
 			if elemErr != nil {
 				return elemErr
@@ -412,7 +412,7 @@ func (realm *Realm) triggerAbortSignal(context *browserruntime.TaskContext, sign
 	if err != nil || !found || !dependentsVal.IsRef() {
 		return err
 	}
-	depSnapshot, err := context.DerefArray(dependentsVal.Ref())
+	depLen, err := context.ArrayLength(dependentsVal.Ref())
 	if err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func (realm *Realm) triggerAbortSignal(context *browserruntime.TaskContext, sign
 	if err := defineData(context, signal, abortSignalDependentsProperty, memory.RefValue(emptyDependents), true, false, true); err != nil {
 		return err
 	}
-	for index := uint32(0); index < depSnapshot.Length; index++ {
+	for index := uint32(0); index < depLen; index++ {
 		dependent, exists, elemErr := context.ArrayElement(dependentsVal.Ref(), index)
 		if elemErr != nil {
 			return elemErr
@@ -473,7 +473,7 @@ func (realm *Realm) abortSignalAny(context *browserruntime.TaskContext, _ memory
 	var sources []memory.Ref
 	if list.IsRef() {
 		if kind, err := context.HeapKind(list.Ref()); err == nil && kind == memory.HeapArray {
-			snapshot, err := context.DerefArray(list.Ref())
+			listLen, err := context.ArrayLength(list.Ref())
 			if err != nil {
 				return memory.Value{}, err
 			}
@@ -485,7 +485,7 @@ func (realm *Realm) abortSignalAny(context *browserruntime.TaskContext, _ memory
 			if err != nil {
 				return memory.Value{}, err
 			}
-			for index := uint32(0); index < snapshot.Length; index++ {
+			for index := uint32(0); index < listLen; index++ {
 				item, found, err := context.ArrayElement(list.Ref(), index)
 				if err != nil {
 					return memory.Value{}, err
@@ -523,11 +523,11 @@ func (realm *Realm) abortSignalAny(context *browserruntime.TaskContext, _ memory
 			if err != nil || !found || !dependentsVal.IsRef() {
 				continue
 			}
-			depSnapshot, err := context.DerefArray(dependentsVal.Ref())
+			depLen, err := context.ArrayLength(dependentsVal.Ref())
 			if err != nil {
 				continue
 			}
-			if err := context.SetArrayElement(dependentsVal.Ref(), depSnapshot.Length, memory.RefValue(signal)); err != nil {
+			if err := context.SetArrayElement(dependentsVal.Ref(), depLen, memory.RefValue(signal)); err != nil {
 				return memory.Value{}, err
 			}
 		}
@@ -592,11 +592,11 @@ func (realm *Realm) abortSignalAddEventListener(context *browserruntime.TaskCont
 	if err != nil || !found || !listenersVal.IsRef() {
 		return memory.UndefinedValue(), err
 	}
-	snapshot, err := context.DerefArray(listenersVal.Ref())
+	listenersLen, err := context.ArrayLength(listenersVal.Ref())
 	if err != nil {
 		return memory.Value{}, err
 	}
-	if err := context.SetArrayElement(listenersVal.Ref(), snapshot.Length, listener); err != nil {
+	if err := context.SetArrayElement(listenersVal.Ref(), listenersLen, listener); err != nil {
 		return memory.Value{}, err
 	}
 	return memory.UndefinedValue(), nil
@@ -622,11 +622,11 @@ func (realm *Realm) abortSignalRemoveEventListener(context *browserruntime.TaskC
 	if err != nil || !found || !listenersVal.IsRef() {
 		return memory.UndefinedValue(), err
 	}
-	snapshot, err := context.DerefArray(listenersVal.Ref())
+	listenersLen, err := context.ArrayLength(listenersVal.Ref())
 	if err != nil {
 		return memory.Value{}, err
 	}
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < listenersLen; index++ {
 		current, exists, elemErr := context.ArrayElement(listenersVal.Ref(), index)
 		if elemErr != nil {
 			return memory.Value{}, elemErr

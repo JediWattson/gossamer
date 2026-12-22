@@ -119,3 +119,38 @@ func TestMapLenDoesNotRequirePayloadClone(t *testing.T) {
 		t.Fatalf("MapLen = %d, %v", length, err)
 	}
 }
+
+func TestArrayLengthAndObjectHeaderFastChecksDoNotAllocate(t *testing.T) {
+	store := NewStore(nil)
+	defer store.Close()
+	owner := ownership.OwnerID{Kind: ownership.OwnerRealm, Value: 75}
+	region, err := store.NewRegion(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proto, _ := store.AllocObject(owner, region)
+	array, _ := store.AllocArray(owner, region, 0)
+	_ = store.SetPrototype(owner, array, RefValue(proto))
+	for i := uint32(0); i < 64; i++ {
+		_ = store.SetArrayElement(owner, array, i, NumberValue(float64(i)))
+	}
+	key, _ := store.AllocString(owner, region, "tag")
+	_ = store.SetProperty(owner, array, key, BoolValue(true))
+
+	allocs := testing.AllocsPerRun(100, func() {
+		length, err := store.ArrayLength(owner, array)
+		if err != nil || length != 64 {
+			t.Fatalf("ArrayLength = %d, %v", length, err)
+		}
+		if err := store.CheckObjectLike(owner, array); err != nil {
+			t.Fatalf("CheckObjectLike: %v", err)
+		}
+		gotProto, err := store.ObjectPrototype(owner, array)
+		if err != nil || gotProto.Ref() != proto {
+			t.Fatalf("ObjectPrototype = %#v, %v", gotProto, err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("fast Array/Object metadata checks allocated %.2f objects, want 0", allocs)
+	}
+}

@@ -569,15 +569,15 @@ func TestCheckpointRewriteCoversEveryStrongTypedLocation(t *testing.T) {
 		},
 		"function": func(s *Store) Slot {
 			return syntheticSlot(HeapFunction, functionStorage{
-				header: newHeader(s), Name: value, Environment: value,
-				ThisMode: FunctionThisLexical, LexicalThis: value,
-				Constants: []Value{value}, Captures: []Value{value},
+				header: newHeader(s), name: packedOld, environment: packedOld,
+				ThisMode: FunctionThisLexical, lexicalThis: packedOld,
+				Constants: []Value{value}, captures: []compactValue{packedOld},
 			})
 		},
 		"promise": func(s *Store) Slot {
 			return syntheticSlot(HeapPromise, promiseStorage{
-				header: newHeader(s), State: PromiseFulfilled, Result: value,
-				Reactions: []PromiseReaction{{OnFulfilled: value, OnRejected: value, Downstream: value}},
+				header: newHeader(s), State: PromiseFulfilled, result: packedOld,
+				reactions: []compactPromiseReaction{{onFulfilled: packedOld, onRejected: packedOld, downstream: packedOld}},
 			})
 		},
 		"symbol":      func(*Store) Slot { return syntheticSlot(HeapSymbol, Symbol{Description: value}) },
@@ -591,8 +591,8 @@ func TestCheckpointRewriteCoversEveryStrongTypedLocation(t *testing.T) {
 		"regexp": func(*Store) Slot { return syntheticSlot(HeapRegExp, RegExp{Pattern: old}) },
 		"error": func(s *Store) Slot {
 			return syntheticSlot(HeapError, errorStorage{
-				header: newHeader(s), Message: value, Stack: value,
-				Cause: value, HasCause: true, Errors: []Value{value},
+				header: newHeader(s), message: packedOld, stack: packedOld,
+				cause: packedOld, HasCause: true, errors: []compactValue{packedOld},
 			})
 		},
 		"iterator": func(s *Store) Slot {

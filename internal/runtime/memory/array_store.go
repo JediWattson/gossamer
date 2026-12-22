@@ -44,6 +44,24 @@ func (store *Store) DerefArray(owner ownership.OwnerID, ref Ref) (Array, error) 
 	return store.cloneArraySnapshotLocked(slot.array()), nil
 }
 
+// ArrayLength returns the uint32 length of array without cloning its elements
+// or own-property descriptors.
+func (store *Store) ArrayLength(owner ownership.OwnerID, ref Ref) (uint32, error) {
+	if store == nil {
+		return 0, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	_, slot, err := store.readSlotLocked(owner, ref)
+	if err != nil {
+		return 0, err
+	}
+	if slot.Kind != HeapArray {
+		return 0, typeError(ref, slot.Kind, HeapArray)
+	}
+	return slot.array().length, nil
+}
+
 func (store *Store) ArrayElement(owner ownership.OwnerID, array Ref, index uint32) (Value, bool, error) {
 	if store == nil {
 		return Value{}, false, fmt.Errorf("memory: nil store")

@@ -84,11 +84,11 @@ func (execution *execution) getPropertyWithReceiver(base, key, receiver memory.V
 			return memory.Value{}, false, err
 		}
 		if length {
-			array, err := context.DerefArray(ref)
+			arrayLength, err := context.ArrayLength(ref)
 			if err != nil {
 				return memory.Value{}, false, err
 			}
-			return memory.NumberValue(float64(array.Length)), true, nil
+			return memory.NumberValue(float64(arrayLength)), true, nil
 		}
 		if indexed {
 			return context.ArrayElement(ref, index)
@@ -356,13 +356,13 @@ func (execution *execution) instanceOf(value, constructor memory.Value) (bool, e
 	if !value.IsRef() {
 		return false, nil
 	}
-	header, err := execution.context.DerefObjectHeader(value.Ref())
+	protoVal, err := execution.context.ObjectPrototype(value.Ref())
 	if err != nil {
 		return false, nil
 	}
 	seen := make(map[memory.Ref]struct{})
-	for header.Prototype.IsRef() {
-		current := header.Prototype.Ref()
+	for protoVal.IsRef() {
+		current := protoVal.Ref()
 		if current == prototype.Ref() {
 			return true, nil
 		}
@@ -370,7 +370,7 @@ func (execution *execution) instanceOf(value, constructor memory.Value) (bool, e
 			return false, memory.ErrPrototypeCycle
 		}
 		seen[current] = struct{}{}
-		header, err = execution.context.DerefObjectHeader(current)
+		protoVal, err = execution.context.ObjectPrototype(current)
 		if err != nil {
 			return false, err
 		}

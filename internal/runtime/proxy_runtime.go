@@ -129,24 +129,8 @@ func (execution *execution) proxyRecord(value memory.Value) (target, handler mem
 	if !value.IsRef() {
 		return memory.Value{}, memory.Value{}, false, nil
 	}
-	kind, err := execution.context.HeapKind(value.Ref())
-	if err != nil || kind != memory.HeapObject {
-		return memory.Value{}, memory.Value{}, false, err
-	}
-	targetName, err := execution.context.NewString(proxyTargetProperty)
-	if err != nil {
-		return memory.Value{}, memory.Value{}, false, err
-	}
-	target, found, err := execution.context.GetOwnProperty(value.Ref(), targetName)
-	if err != nil || !found {
-		return memory.Value{}, memory.Value{}, false, err
-	}
-	handlerName, err := execution.context.NewString(proxyHandlerProperty)
-	if err != nil {
-		return memory.Value{}, memory.Value{}, false, err
-	}
-	handler, found, err = execution.context.GetOwnProperty(value.Ref(), handlerName)
-	if err != nil || !found {
+	target, handler, proxy, err = execution.context.ProxyPair(value.Ref(), proxyTargetProperty, proxyHandlerProperty)
+	if err != nil || !proxy {
 		return memory.Value{}, memory.Value{}, false, err
 	}
 	if !target.IsRef() || !handler.IsRef() {

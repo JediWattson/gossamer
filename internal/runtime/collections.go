@@ -1298,16 +1298,16 @@ func builtinArrayMap(execution *execution, _ memory.Ref, _ memory.Function, this
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	result, err := execution.context.NewArray(snapshot.Length)
+	result, err := execution.context.NewArray(arrayLength)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	thisArg := argument(arguments, 1)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
 			return memory.Value{}, err
@@ -1331,7 +1331,7 @@ func builtinArrayAt(execution *execution, _ memory.Ref, _ memory.Function, this 
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1340,9 +1340,9 @@ func builtinArrayAt(execution *execution, _ memory.Ref, _ memory.Function, this 
 		return memory.Value{}, err
 	}
 	if index < 0 {
-		index += int64(snapshot.Length)
+		index += int64(arrayLength)
 	}
-	if index < 0 || index >= int64(snapshot.Length) {
+	if index < 0 || index >= int64(arrayLength) {
 		return memory.UndefinedValue(), nil
 	}
 	key, err := execution.context.NewString(strconv.FormatInt(index, 10))
@@ -1595,7 +1595,7 @@ func builtinArrayFilter(execution *execution, _ memory.Ref, _ memory.Function, t
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1605,7 +1605,7 @@ func builtinArrayFilter(execution *execution, _ memory.Ref, _ memory.Function, t
 	}
 	thisArg := argument(arguments, 1)
 	next := uint32(0)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
 			return memory.Value{}, err
@@ -1640,12 +1640,12 @@ func builtinArrayForEach(execution *execution, _ memory.Ref, _ memory.Function, 
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	thisArg := argument(arguments, 1)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
 			return memory.Value{}, err
@@ -1669,7 +1669,7 @@ func builtinArrayReduce(execution *execution, _ memory.Ref, _ memory.Function, t
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1679,7 +1679,7 @@ func builtinArrayReduce(execution *execution, _ memory.Ref, _ memory.Function, t
 		accumulator = arguments[1]
 	} else {
 		found := false
-		for index < snapshot.Length {
+		for index < arrayLength {
 			value, present, elementErr := execution.context.ArrayElement(array, index)
 			index++
 			if elementErr != nil {
@@ -1695,7 +1695,7 @@ func builtinArrayReduce(execution *execution, _ memory.Ref, _ memory.Function, t
 			return memory.Value{}, fmt.Errorf("%w: reduce of empty Array with no initial value", ErrOperandType)
 		}
 	}
-	for ; index < snapshot.Length; index++ {
+	for ; index < arrayLength; index++ {
 		value, found, elementErr := execution.context.ArrayElement(array, index)
 		if elementErr != nil {
 			return memory.Value{}, elementErr
@@ -1730,12 +1730,12 @@ func (execution *execution) arrayPredicate(this memory.Value, arguments []memory
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	thisArg := argument(arguments, 1)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
 			return memory.Value{}, err
@@ -1767,12 +1767,12 @@ func builtinArrayFind(execution *execution, _ memory.Ref, _ memory.Function, thi
 	if err != nil {
 		return memory.Value{}, fmt.Errorf("Array.prototype.find predicate: %w", err)
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, fmt.Errorf("Array.prototype.find length from %s: %w", array, err)
 	}
 	thisArg := argument(arguments, 1)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
 			return memory.Value{}, fmt.Errorf("Array.prototype.find element %d from %s: %w", index, array, err)
@@ -1804,12 +1804,12 @@ func builtinArrayFindIndex(execution *execution, _ memory.Ref, _ memory.Function
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	thisArg := argument(arguments, 1)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.getProperty(this, memory.NumberValue(float64(index)))
 		if err != nil {
 			return memory.Value{}, err
@@ -1837,7 +1837,7 @@ func builtinArrayIncludes(execution *execution, _ memory.Ref, _ memory.Function,
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1846,16 +1846,16 @@ func builtinArrayIncludes(execution *execution, _ memory.Ref, _ memory.Function,
 		return memory.Value{}, err
 	}
 	if start < 0 {
-		start += int64(snapshot.Length)
+		start += int64(arrayLength)
 		if start < 0 {
 			start = 0
 		}
 	}
-	if start >= int64(snapshot.Length) {
+	if start >= int64(arrayLength) {
 		return memory.BoolValue(false), nil
 	}
 	needle := argument(arguments, 0)
-	for index := uint32(start); index < snapshot.Length; index++ {
+	for index := uint32(start); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
 			return memory.Value{}, err

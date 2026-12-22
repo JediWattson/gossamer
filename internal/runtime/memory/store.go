@@ -1975,9 +1975,8 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 				}
 			}
 		case HeapFunction:
-			function := loadFunction(*sourceSlot.function())
+			function := store.loadFunctionLocked(*sourceSlot.function())
 			function.Constants = append([]Value(nil), function.Constants...)
-			function.Captures = append([]Value(nil), function.Captures...)
 			function.Name = remapValue(function.Name, mapping)
 			function.Environment = remapValue(function.Environment, mapping)
 			function.LexicalThis = remapValue(function.LexicalThis, mapping)
@@ -1992,7 +1991,7 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 				return nil, err
 			}
 		case HeapPromise:
-			for _, reaction := range sourceSlot.promise().Reactions {
+			for _, reaction := range store.unpackPromiseReactionsLocked(sourceSlot.promise().reactions) {
 				copyReaction := PromiseReaction{
 					OnFulfilled: remapValue(reaction.OnFulfilled, mapping),
 					OnRejected:  remapValue(reaction.OnRejected, mapping),
@@ -2004,7 +2003,7 @@ func (store *Store) copyGraphLocked(from, to ownership.OwnerID, lifetime ownersh
 				}
 			}
 			if sourceSlot.promise().State != PromisePending {
-				if err := store.settlePromiseLocked(to, copyRef, sourceSlot.promise().State, remapValue(sourceSlot.promise().Result, mapping), true); err != nil {
+				if err := store.settlePromiseLocked(to, copyRef, sourceSlot.promise().State, remapValue(store.unpackValueLocked(sourceSlot.promise().result), mapping), true); err != nil {
 					_ = store.destroyRegionsLocked(map[RegionID]struct{}{destination.ID: {}})
 					return nil, err
 				}

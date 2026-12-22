@@ -207,6 +207,14 @@ func (interpreter *Interpreter) registerNative(id uint64, function nativeFunctio
 	return nil
 }
 
+const protoICTableSize = 128
+
+type protoICSlot struct {
+	programHash uint64
+	ip          uint32
+	ic          memory.ProtoPropertyIC
+}
+
 type execution struct {
 	interpreter *Interpreter
 	context     *TaskContext
@@ -377,6 +385,7 @@ func (execution *execution) acquireBytecodeFrame(stack *Stack, function memory.R
 		return nil, err
 	}
 	frame.instructions = program.instructions
+	frame.propertyIC = program.propertyIC
 	frame.programHash = program.key.hash
 	if execution.profile != nil {
 		execution.profile.bind(frame, program, execution.context)
@@ -699,7 +708,16 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if err != nil {
 				return memory.Value{}, err
 			}
-			if err := context.SetProperty(object, name, value); err != nil {
+			if uint64(instructionIndex) < uint64(len(frame.propertyIC)) {
+				hint := frame.propertyIC[instructionIndex].Load()
+				newHint, setErr := context.SetOwnPropertyIC(object, name, value, hint)
+				if setErr != nil {
+					return memory.Value{}, setErr
+				}
+				if newHint != hint {
+					frame.propertyIC[instructionIndex].Store(newHint)
+				}
+			} else if err := context.SetProperty(object, name, value); err != nil {
 				return memory.Value{}, err
 			}
 		case OpDefineAccessor:
@@ -746,7 +764,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if err != nil {
 				return memory.Value{}, err
 			}
-			value, present, err := execution.getProperty(base, key)
+			value, present, err := execution.getPropertyAt(frame, instructionIndex, base, key)
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -766,7 +784,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if uint64(instruction.A) >= uint64(len(frame.function.Constants)) {
 				return memory.Value{}, fmt.Errorf("%w: %d", ErrConstantBounds, instruction.A)
 			}
-			value, present, err := execution.getProperty(base, frame.function.Constants[instruction.A])
+			value, present, err := execution.getPropertyAt(frame, instructionIndex, base, frame.function.Constants[instruction.A])
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -790,7 +808,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if uint64(instruction.B) >= uint64(len(frame.function.Constants)) {
 				return memory.Value{}, fmt.Errorf("%w: %d", ErrConstantBounds, instruction.B)
 			}
-			value, present, err := execution.getProperty(base, frame.function.Constants[instruction.B])
+			value, present, err := execution.getPropertyAt(frame, instructionIndex, base, frame.function.Constants[instruction.B])
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -806,7 +824,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if uint64(instruction.A) >= uint64(len(frame.function.Constants)) {
 				return memory.Value{}, fmt.Errorf("%w: %d", ErrConstantBounds, instruction.A)
 			}
-			value, present, err := execution.getProperty(frame.This, frame.function.Constants[instruction.A])
+			value, present, err := execution.getPropertyAt(frame, instructionIndex, frame.This, frame.function.Constants[instruction.A])
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -831,7 +849,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if err != nil {
 				return memory.Value{}, err
 			}
-			if err := execution.setPropertyValue(base, key, value); err != nil {
+			if err := execution.setPropertyValueAt(frame, instructionIndex, base, key, value); err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
 				} else {
@@ -924,11 +942,11 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if err != nil {
 				return memory.Value{}, err
 			}
-			snapshot, err := context.DerefArray(array)
+			length, err := context.ArrayLength(array)
 			if err != nil {
 				return memory.Value{}, err
 			}
-			frame.push(memory.NumberValue(float64(snapshot.Length)))
+			frame.push(memory.NumberValue(float64(length)))
 		case OpOwnKeys:
 			target, err := frame.pop()
 			if err != nil {
@@ -1266,7 +1284,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if uint64(propertyIndex) >= uint64(len(frame.function.Constants)) {
 				return memory.Value{}, fmt.Errorf("%w: %d", ErrConstantBounds, propertyIndex)
 			}
-			truthy, err := execution.propertyTruthy(base, frame.function.Constants[propertyIndex])
+			truthy, err := execution.propertyTruthyAt(frame, instructionIndex, base, frame.function.Constants[propertyIndex])
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -1315,7 +1333,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 						return memory.Value{}, terminal
 					}
 				}
-				calleeValue, present, err := execution.getProperty(base, key)
+				calleeValue, present, err := execution.getPropertyAt(frame, instructionIndex, base, key)
 				if err != nil {
 					if handled, terminal := execution.routeFrameError(frame, err); handled {
 						continue
@@ -1396,7 +1414,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 					return memory.Value{}, propertyErr
 				}
 				if present && prototype.IsRef() {
-					if _, headerErr := context.DerefObjectHeader(prototype.Ref()); headerErr == nil {
+					if headerErr := context.CheckObjectLike(prototype.Ref()); headerErr == nil {
 						if err := context.SetPrototype(constructed, prototype); err != nil {
 							return memory.Value{}, err
 						}
@@ -1453,7 +1471,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 			if err != nil {
 				return memory.Value{}, err
 			}
-			old, present, err := execution.getProperty(base, key)
+			old, present, err := execution.getPropertyAt(frame, instructionIndex, base, key)
 			if err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
@@ -1477,7 +1495,7 @@ func (execution *execution) runFrame(frame *Frame) (memory.Value, error) {
 				delta = -1
 			}
 			updated := memory.NumberValue(number + delta)
-			if err := execution.setPropertyValue(base, key, updated); err != nil {
+			if err := execution.setPropertyValueAt(frame, instructionIndex, base, key, updated); err != nil {
 				if handled, terminal := execution.routeFrameError(frame, err); handled {
 					continue
 				} else {
@@ -1916,6 +1934,55 @@ func (frame *Frame) bindingCache(index uint32) *frameBinding {
 		frame.bindings = append(frame.bindings, make([]frameBinding, required-len(frame.bindings))...)
 	}
 	return &frame.bindings[index]
+}
+
+func (execution *execution) getPropertyAt(frame *Frame, ip uint32, base, key memory.Value) (memory.Value, bool, error) {
+	if base.IsRef() && key.IsRef() && frame != nil && uint64(ip) < uint64(len(frame.propertyIC)) {
+		ownHint := frame.propertyIC[ip].Load()
+		if execution.context.protoIC == nil {
+			execution.context.protoIC = &[protoICTableSize]protoICSlot{}
+		}
+		slotIndex := (frame.programHash ^ (uint64(ip) * 0x9e3779b97f4a7c15)) & (protoICTableSize - 1)
+		protoSlot := &execution.context.protoIC[slotIndex]
+		if protoSlot.programHash != frame.programHash || protoSlot.ip != ip {
+			protoSlot.programHash = frame.programHash
+			protoSlot.ip = ip
+			protoSlot.ic = memory.ProtoPropertyIC{}
+		}
+		value, found, newHint, handled, err := execution.context.TryGetPropertyIC(base.Ref(), key.Ref(), ownHint, &protoSlot.ic)
+		if newHint != ownHint {
+			frame.propertyIC[ip].Store(newHint)
+		}
+		if handled {
+			return value, found, err
+		}
+	}
+	return execution.getProperty(base, key)
+}
+
+func (execution *execution) setPropertyValueAt(frame *Frame, ip uint32, base, key, value memory.Value) error {
+	if base.IsRef() && key.IsRef() && frame != nil && uint64(ip) < uint64(len(frame.propertyIC)) {
+		ownHint := frame.propertyIC[ip].Load()
+		newHint, handled, err := execution.context.TrySetPropertyIC(base.Ref(), key.Ref(), value, ownHint)
+		if newHint != ownHint {
+			frame.propertyIC[ip].Store(newHint)
+		}
+		if handled {
+			return err
+		}
+	}
+	return execution.setPropertyValue(base, key, value)
+}
+
+func (execution *execution) propertyTruthyAt(frame *Frame, ip uint32, base, key memory.Value) (bool, error) {
+	value, present, err := execution.getPropertyAt(frame, ip, base, key)
+	if err != nil {
+		return false, err
+	}
+	if !present {
+		value = memory.UndefinedValue()
+	}
+	return valueTruthy(execution.context, value)
 }
 
 func (execution *execution) propertyTruthy(base, key memory.Value) (bool, error) {

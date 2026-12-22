@@ -57,77 +57,97 @@ func HashBytecode(code []byte) uint64 {
 
 type functionStorage struct {
 	header        objectHeader
-	Kind          FunctionKind
-	Name          Value
-	Environment   Value
-	Arity         uint32
-	Constructible bool
-	ThisMode      FunctionThisMode
-	LexicalThis   Value
+	name          compactValue
+	environment   compactValue
+	lexicalThis   compactValue
 	Code          []byte
 	CodeHash      uint64
 	Locations     SourceLocationTable
 	Constants     []Value
-	Captures      []Value
+	captures      []compactValue
 	NativeID      uint64
+	Arity         uint32
+	Kind          FunctionKind
+	Constructible bool
+	ThisMode      FunctionThisMode
 }
 
 func (store *Store) cloneFunctionSnapshotLocked(function functionStorage) Function {
+	var captures []Value
+	if len(function.captures) > 0 {
+		captures = make([]Value, len(function.captures))
+		for index, packed := range function.captures {
+			captures[index] = store.unpackValueLocked(packed)
+		}
+	}
 	return Function{
 		ObjectHeader:  store.snapshotObjectHeaderLocked(function.header),
 		Kind:          function.Kind,
-		Name:          function.Name,
-		Environment:   function.Environment,
+		Name:          store.unpackValueLocked(function.name),
+		Environment:   store.unpackValueLocked(function.environment),
 		Arity:         function.Arity,
 		Constructible: function.Constructible,
 		ThisMode:      function.ThisMode,
-		LexicalThis:   function.LexicalThis,
+		LexicalThis:   store.unpackValueLocked(function.lexicalThis),
 		Code:          append([]byte(nil), function.Code...),
 		CodeHash:      function.CodeHash,
 		Locations:     function.Locations.clone(),
 		Constants:     append([]Value(nil), function.Constants...),
-		Captures:      append([]Value(nil), function.Captures...),
+		Captures:      captures,
 		NativeID:      function.NativeID,
 	}
 }
 
-// loadFunction returns the immutable execution fields without cloning their
-// backing storage. ObjectHeader is deliberately omitted because executable
-// consumers must use the ordinary property APIs for mutable Function object
-// state.
-func loadFunction(function functionStorage) Function {
+// loadFunctionLocked returns the immutable execution fields without cloning
+// Code, Locations, or Constants. When captures is empty (all ordinary bytecode
+// closures and un-bound native functions), it performs zero heap allocations.
+func (store *Store) loadFunctionLocked(function functionStorage) Function {
+	var captures []Value
+	if len(function.captures) > 0 {
+		captures = make([]Value, len(function.captures))
+		for index, packed := range function.captures {
+			captures[index] = store.unpackValueLocked(packed)
+		}
+	}
 	return Function{
 		Kind:          function.Kind,
-		Name:          function.Name,
-		Environment:   function.Environment,
+		Name:          store.unpackValueLocked(function.name),
+		Environment:   store.unpackValueLocked(function.environment),
 		Arity:         function.Arity,
 		Constructible: function.Constructible,
 		ThisMode:      function.ThisMode,
-		LexicalThis:   function.LexicalThis,
+		LexicalThis:   store.unpackValueLocked(function.lexicalThis),
 		Code:          function.Code,
 		CodeHash:      function.CodeHash,
 		Locations:     function.Locations,
 		Constants:     function.Constants,
-		Captures:      function.Captures,
+		Captures:      captures,
 		NativeID:      function.NativeID,
 	}
 }
 
-func storeFunction(function Function, shareCode, shareConstants bool) functionStorage {
+func (store *Store) storeFunctionLocked(function Function, shareCode, shareConstants bool) functionStorage {
 	codeHash := function.CodeHash
 	if codeHash == 0 && len(function.Code) > 0 {
 		codeHash = HashBytecode(function.Code)
 	}
+	var captures []compactValue
+	if len(function.Captures) > 0 {
+		captures = make([]compactValue, len(function.Captures))
+		for index, capture := range function.Captures {
+			captures[index] = store.packValueLocked(capture)
+		}
+	}
 	stored := functionStorage{
 		Kind:          function.Kind,
-		Name:          function.Name,
-		Environment:   function.Environment,
+		name:          store.packValueLocked(function.Name),
+		environment:   store.packValueLocked(function.Environment),
 		Arity:         function.Arity,
 		Constructible: function.Constructible,
 		ThisMode:      function.ThisMode,
-		LexicalThis:   function.LexicalThis,
+		lexicalThis:   store.packValueLocked(function.LexicalThis),
 		CodeHash:      codeHash,
-		Captures:      append([]Value(nil), function.Captures...),
+		captures:      captures,
 		NativeID:      function.NativeID,
 	}
 	if shareCode {

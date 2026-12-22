@@ -57,6 +57,43 @@ func (store *Store) DerefObjectHeader(owner ownership.OwnerID, ref Ref) (ObjectH
 	return store.snapshotObjectHeaderLocked(*header), nil
 }
 
+// CheckObjectLike validates that ref is an accessible object-like payload
+// without materializing a defensive ObjectHeader snapshot.
+func (store *Store) CheckObjectLike(owner ownership.OwnerID, ref Ref) error {
+	if store == nil {
+		return fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	_, slot, err := store.readSlotLocked(owner, ref)
+	if err != nil {
+		return err
+	}
+	if _, ok := objectHeaderForSlot(slot); !ok {
+		return objectHeaderTypeError(ref, slot.Kind)
+	}
+	return nil
+}
+
+// ObjectPrototype returns the direct prototype Value of any object-like payload
+// without cloning its own properties.
+func (store *Store) ObjectPrototype(owner ownership.OwnerID, ref Ref) (Value, error) {
+	if store == nil {
+		return Value{}, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	_, slot, err := store.readSlotLocked(owner, ref)
+	if err != nil {
+		return Value{}, err
+	}
+	header, ok := objectHeaderForSlot(slot)
+	if !ok {
+		return Value{}, objectHeaderTypeError(ref, slot.Kind)
+	}
+	return store.unpackValueLocked(header.prototype), nil
+}
+
 // SetPrototype replaces object's direct prototype. The value must be null or
 // reference another native Object.
 func (store *Store) SetPrototype(owner ownership.OwnerID, object Ref, prototype Value) error {
@@ -247,7 +284,9 @@ func (store *Store) definePropertyLocked(owner ownership.OwnerID, object, name R
 	if header.nonExtensible() && !internal {
 		return fmt.Errorf("%w: Object is not extensible", ErrReadOnlyProperty)
 	}
-	preparedName, err := store.replaceValueLocked(owner, region, slot, Value{}, RefValue(name), internal)
+	newFlags := packShapePropertyFlags(descriptor)
+	canonicalName := store.canonicalPropertyNameForTransitionLocked(owner, region, header.shape, name, key, newFlags)
+	preparedName, err := store.replaceValueLocked(owner, region, slot, Value{}, RefValue(canonicalName), internal)
 	if err != nil {
 		return err
 	}
@@ -256,7 +295,6 @@ func (store *Store) definePropertyLocked(owner ownership.OwnerID, object, name R
 		_, _ = store.replaceValueLocked(owner, region, slot, preparedName, Value{}, true)
 		return err
 	}
-	newFlags := packShapePropertyFlags(descriptor)
 	header.shape = store.transitionShapeLocked(header.shape, preparedName.Ref(), key, newFlags)
 	if descriptor.Kind == PropertyData {
 		header.values = append(header.values, store.packValueLocked(prepared.Value()))
@@ -544,4 +582,347 @@ func (store *Store) findPropertyLocked(slot *Slot, key propertyKey) (int, error)
 		return -1, objectHeaderTypeError(Ref{}, slot.Kind)
 	}
 	return store.findShapePropertyLocked(header, key)
+}
+
+// ProtoPropertyIC caches a 1-hop inherited data property lookup on an
+// execution-confined inline-cache slot.
+type ProtoPropertyIC struct {
+	Valid         bool
+	ReceiverShape uint32
+	HolderRef     Ref
+	HolderShape   uint32
+	PropIndex     uint32
+}
+
+// ProxyPair checks whether ref is an internal Proxy HeapObject and returns its
+// target and handler Values in a single Store lock acquisition. Non-Proxy
+// objects short-circuit in O(1) via their shape's hasInternalProxy bit.
+func (store *Store) ProxyPair(owner ownership.OwnerID, ref Ref, targetName, handlerName string) (Value, Value, bool, error) {
+	if store == nil {
+		return Value{}, Value{}, false, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	_, slot, err := store.readSlotLocked(owner, ref)
+	if err != nil || slot.Kind != HeapObject {
+		return Value{}, Value{}, false, err
+	}
+	header := &slot.object().header
+	if !store.shapeAt(header.shape).hasInternalProxy {
+		return Value{}, Value{}, false, nil
+	}
+	tIndex, err := store.findShapePropertyLocked(header, propertyKey{kind: HeapString, text: targetName})
+	if err != nil || tIndex < 0 {
+		return Value{}, Value{}, false, err
+	}
+	hIndex, err := store.findShapePropertyLocked(header, propertyKey{kind: HeapString, text: handlerName})
+	if err != nil || hIndex < 0 {
+		return Value{}, Value{}, false, err
+	}
+	shape := store.shapeAt(header.shape)
+	tProp := shape.props[tIndex]
+	hProp := shape.props[hIndex]
+	if tProp.kind() != PropertyData || hProp.kind() != PropertyData {
+		return Value{}, Value{}, false, nil
+	}
+	return store.unpackValueLocked(header.values[tProp.offset]),
+		store.unpackValueLocked(header.values[hProp.offset]),
+		true,
+		nil
+}
+
+// TryGetPropertyIC resolves own and inherited data properties on ordinary
+// non-Proxy objects under a single Store lock, consulting and updating ownHint
+// (shapeID:32 | (propIndex+1):32) and protoHint (1-hop prototype cache).
+// When handled is false, callers fall back to full generic property resolution
+// (Proxy traps, accessors, indexed elements, interceptors, and miss hooks).
+func (store *Store) TryGetPropertyIC(
+	owner ownership.OwnerID,
+	baseRef, keyRef Ref,
+	ownHint uint64,
+	protoHint *ProtoPropertyIC,
+) (Value, bool, uint64, bool, error) {
+	if store == nil {
+		return Value{}, false, ownHint, true, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	_, slot, err := store.readSlotLocked(owner, baseRef)
+	if err != nil {
+		return Value{}, false, ownHint, true, err
+	}
+	switch slot.Kind {
+	case HeapObject, HeapFunction, HeapPromise, HeapMap, HeapSet, HeapIterator, HeapArray:
+	default:
+		return Value{}, false, ownHint, false, nil
+	}
+	_, keySlot, keyErr := store.readSlotLocked(owner, keyRef)
+	if keyErr != nil {
+		return Value{}, false, ownHint, true, keyErr
+	}
+	if keySlot.Kind != HeapString && keySlot.Kind != HeapSymbol {
+		return Value{}, false, ownHint, false, nil
+	}
+	if slot.Kind == HeapArray && keySlot.Kind == HeapString {
+		text := keySlot.stringObject().Text
+		if text == "length" {
+			return NumberValue(float64(slot.array().length)), true, ownHint, true, nil
+		}
+		if len(text) > 0 && text[0] >= '0' && text[0] <= '9' {
+			return Value{}, false, ownHint, false, nil
+		}
+	}
+
+	header, _ := objectHeaderForSlot(slot)
+	baseShape := store.shapeAt(header.shape)
+	if baseShape.hasInternalProxy {
+		return Value{}, false, ownHint, false, nil
+	}
+
+	if ownHint != 0 {
+		hintShape := uint32(ownHint >> 32)
+		hintIndex := uint32(ownHint) - 1
+		if header.shape == hintShape && uint64(hintIndex) < uint64(len(baseShape.props)) {
+			prop := baseShape.props[hintIndex]
+			if prop.kind() == PropertyData && store.shapePropMatchesKeySlotLocked(prop, keyRef, keySlot) {
+				return store.unpackValueLocked(header.values[prop.offset]), true, ownHint, true, nil
+			}
+		}
+	}
+
+	if protoHint != nil && protoHint.Valid && protoHint.ReceiverShape == header.shape && header.prototype != compactNull {
+		if store.unpackRefLocked(header.prototype) == protoHint.HolderRef {
+			if _, holderSlot, hErr := store.readSlotLocked(owner, protoHint.HolderRef); hErr == nil {
+				if holderHeader, hOK := objectHeaderForSlot(holderSlot); hOK && holderHeader.shape == protoHint.HolderShape {
+					holderShape := store.shapeAt(holderHeader.shape)
+					if uint64(protoHint.PropIndex) < uint64(len(holderShape.props)) {
+						prop := holderShape.props[protoHint.PropIndex]
+						if prop.kind() == PropertyData && store.shapePropMatchesKeySlotLocked(prop, keyRef, keySlot) {
+							return store.unpackValueLocked(holderHeader.values[prop.offset]), true, ownHint, true, nil
+						}
+					}
+				}
+			}
+		}
+	}
+
+	key := propertyKeyFromValidSlot(keySlot)
+	ownIndex, findErr := store.findShapePropertyLocked(header, key)
+	if findErr != nil {
+		return Value{}, false, ownHint, true, findErr
+	}
+	if ownIndex >= 0 {
+		prop := store.shapeAt(header.shape).props[ownIndex]
+		if prop.kind() != PropertyData {
+			return Value{}, false, ownHint, false, nil
+		}
+		filled := (uint64(header.shape) << 32) | uint64(uint32(ownIndex)+1)
+		return store.unpackValueLocked(header.values[prop.offset]), true, filled, true, nil
+	}
+
+	curHeader := header
+	for hops, visited := 1, uint64(1); ; hops++ {
+		if curHeader.prototype == compactNull {
+			return Value{}, false, ownHint, false, nil
+		}
+		protoVal := store.unpackValueLocked(curHeader.prototype)
+		if !protoVal.IsRef() {
+			return Value{}, false, ownHint, true, fmt.Errorf("%w: Object prototype has kind %d", ErrTypeMismatch, protoVal.Kind())
+		}
+		if visited >= store.stats.LiveSlots {
+			return Value{}, false, ownHint, true, ErrPrototypeCycle
+		}
+		visited++
+		curRef := protoVal.Ref()
+		_, curSlot, pErr := store.readSlotLocked(owner, curRef)
+		if pErr != nil {
+			return Value{}, false, ownHint, true, pErr
+		}
+		nextHeader, ok := objectHeaderForSlot(curSlot)
+		if !ok {
+			return Value{}, false, ownHint, true, objectHeaderTypeError(curRef, curSlot.Kind)
+		}
+		pIndex, pFindErr := store.findShapePropertyLocked(nextHeader, key)
+		if pFindErr != nil {
+			return Value{}, false, ownHint, true, pFindErr
+		}
+		if pIndex >= 0 {
+			prop := store.shapeAt(nextHeader.shape).props[pIndex]
+			if prop.kind() != PropertyData {
+				return Value{}, false, ownHint, false, nil
+			}
+			if hops == 1 && protoHint != nil {
+				*protoHint = ProtoPropertyIC{
+					Valid:         true,
+					ReceiverShape: header.shape,
+					HolderRef:     curRef,
+					HolderShape:   nextHeader.shape,
+					PropIndex:     uint32(pIndex),
+				}
+			}
+			return store.unpackValueLocked(nextHeader.values[prop.offset]), true, ownHint, true, nil
+		}
+		curHeader = nextHeader
+	}
+}
+
+// SetOwnPropertyIC accelerates OpSetOwnPropertyConstant object-literal field
+// definitions using a packed (fromShape:32 | toShape:32) transition hint.
+func (store *Store) SetOwnPropertyIC(owner ownership.OwnerID, object, name Ref, value Value, transitionHint uint64) (uint64, error) {
+	if store == nil {
+		return transitionHint, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	region, slot, err := store.writeSlotLocked(owner, object, false)
+	if err != nil {
+		return transitionHint, err
+	}
+	header, ok := objectHeaderForSlot(slot)
+	if !ok {
+		return transitionHint, objectHeaderTypeError(object, slot.Kind)
+	}
+
+	toShape := uint32(transitionHint)
+	fromShape := uint32(transitionHint >> 32)
+	const defaultDataFlags = shapePropWritable | shapePropEnumerable | shapePropConfigurable
+	if toShape != 0 && header.shape == fromShape && !header.nonExtensible() &&
+		uint64(toShape) < uint64(len(store.shapes)) && uint64(fromShape) < uint64(len(store.shapes)) {
+		src := &store.shapes[fromShape]
+		dst := &store.shapes[toShape]
+		if dst.parent == fromShape && len(dst.props) == len(src.props)+1 {
+			added := dst.props[len(src.props)]
+			if added.flags == defaultDataFlags {
+				_, nameSlot, nameErr := store.slotLocked(name)
+				if nameErr != nil {
+					return transitionHint, nameErr
+				}
+				if (nameSlot.Kind == HeapString || nameSlot.Kind == HeapSymbol) &&
+					store.shapePropMatchesKeySlotLocked(added, name, nameSlot) &&
+					!store.shapeHasDeadNameLocked(toShape) {
+					prefixMatch := true
+					for i := range src.props {
+						if dst.props[i].name != src.props[i].name {
+							prefixMatch = false
+							break
+						}
+					}
+					candRegion, live := store.livePropertyKeyRegionLocked(added.name)
+					compat := live && (added.name == name ||
+						added.name.Region == name.Region ||
+						(name.Region == region.ID &&
+							candRegion.State == RegionPrivate &&
+							candRegion.Owner == owner &&
+							candRegion.Lifetime >= region.Lifetime))
+					if prefixMatch && compat {
+						preparedName, linkErr := store.replaceValueLocked(owner, region, slot, Value{}, RefValue(added.name), false)
+						if linkErr != nil {
+							return transitionHint, linkErr
+						}
+						if preparedName.Ref() == added.name {
+							preparedVal, valErr := store.replaceValueLocked(owner, region, slot, Value{}, value, false)
+							if valErr != nil {
+								_, _ = store.replaceValueLocked(owner, region, slot, preparedName, Value{}, true)
+								return transitionHint, valErr
+							}
+							header.shape = toShape
+							header.values = append(header.values, store.packValueLocked(preparedVal))
+							return transitionHint, nil
+						}
+						_, _ = store.replaceValueLocked(owner, region, slot, preparedName, Value{}, true)
+					}
+				}
+			}
+		}
+	}
+
+	prevShape := header.shape
+	if err := store.setPropertyLocked(owner, object, name, value, false); err != nil {
+		return transitionHint, err
+	}
+	if header.shape != prevShape {
+		return (uint64(prevShape) << 32) | uint64(header.shape), nil
+	}
+	return transitionHint, nil
+}
+
+// TrySetPropertyIC updates an existing own data property on an ordinary
+// non-Proxy object in a single Store lock acquisition using ownHint
+// (shapeID:32 | (propIndex+1):32). When handled is false, callers fall back to
+// full generic property assignment.
+func (store *Store) TrySetPropertyIC(owner ownership.OwnerID, baseRef, keyRef Ref, value Value, ownHint uint64) (uint64, bool, error) {
+	if store == nil {
+		return ownHint, true, fmt.Errorf("memory: nil store")
+	}
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	_, slot, err := store.readSlotLocked(owner, baseRef)
+	if err != nil {
+		return ownHint, true, err
+	}
+	switch slot.Kind {
+	case HeapObject, HeapFunction, HeapPromise, HeapMap, HeapSet, HeapError, HeapIterator:
+	default:
+		return ownHint, false, nil
+	}
+	_, keySlot, keyErr := store.readSlotLocked(owner, keyRef)
+	if keyErr != nil {
+		return ownHint, true, keyErr
+	}
+	if keySlot.Kind != HeapString && keySlot.Kind != HeapSymbol {
+		return ownHint, false, nil
+	}
+	header, _ := objectHeaderForSlot(slot)
+	shape := store.shapeAt(header.shape)
+	if shape.hasInternalProxy {
+		return ownHint, false, nil
+	}
+
+	index := -1
+	if ownHint != 0 {
+		hintShape := uint32(ownHint >> 32)
+		hintIndex := uint32(ownHint) - 1
+		if header.shape == hintShape && uint64(hintIndex) < uint64(len(shape.props)) {
+			if store.shapePropMatchesKeySlotLocked(shape.props[hintIndex], keyRef, keySlot) {
+				index = int(hintIndex)
+			}
+		}
+	}
+	if index < 0 {
+		foundIdx, findErr := store.findShapePropertyLocked(header, propertyKeyFromValidSlot(keySlot))
+		if findErr != nil {
+			return ownHint, true, findErr
+		}
+		index = foundIdx
+	}
+	if index < 0 {
+		return ownHint, false, nil
+	}
+
+	prop := store.shapeAt(header.shape).props[index]
+	if prop.kind() != PropertyData {
+		return ownHint, false, nil
+	}
+	if !prop.writable() {
+		return ownHint, true, fmt.Errorf("%w: %s", ErrReadOnlyProperty, prop.key)
+	}
+	region, wSlot, wErr := store.writeSlotLocked(owner, baseRef, false)
+	if wErr != nil {
+		return ownHint, true, wErr
+	}
+	wHeader, _ := objectHeaderForSlot(wSlot)
+	filled := (uint64(wHeader.shape) << 32) | uint64(uint32(index)+1)
+	oldVal := store.unpackValueLocked(wHeader.values[prop.offset])
+	if oldVal == value {
+		return filled, true, nil
+	}
+	preparedVal, repErr := store.replaceValueLocked(owner, region, wSlot, oldVal, value, false)
+	if repErr != nil {
+		return filled, true, repErr
+	}
+	wHeader.values[prop.offset] = store.packValueLocked(preparedVal)
+	return filled, true, nil
 }

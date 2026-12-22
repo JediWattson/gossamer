@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
 )
@@ -58,6 +59,7 @@ type Frame struct {
 
 	function          memory.Function
 	instructions      []Instruction
+	propertyIC        []atomic.Uint64
 	programHash       uint64
 	ip                uint32
 	handlers          []exceptionHandler
@@ -206,6 +208,7 @@ func (frame *Frame) reset() {
 	frame.Stack = frame.Stack[:0]
 	frame.function = memory.Function{}
 	frame.instructions = nil
+	frame.propertyIC = nil
 	frame.programHash = 0
 	frame.ip = 0
 	clear(frame.handlers)

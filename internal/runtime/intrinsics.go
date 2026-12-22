@@ -665,10 +665,10 @@ func (interpreter *Interpreter) registerBuiltinCallbacks() error {
 		nativeStringFromCodePoint:             builtinStringFromCodePoint,
 		nativeIntlDisplayNamesConstructor:     builtinIntlDisplayNamesConstructor,
 		nativeIntlDisplayNamesOf:              builtinIntlDisplayNamesOf,
-		nativeIntlCollatorConstructor:        builtinIntlCollatorConstructor,
-		nativeIntlCollatorCompareGetter:      builtinIntlCollatorCompareGetter,
-		nativeIntlCollatorCompare:            builtinIntlCollatorCompare,
-		nativeIntlCollatorResolvedOptions:    builtinIntlCollatorResolvedOptions,
+		nativeIntlCollatorConstructor:         builtinIntlCollatorConstructor,
+		nativeIntlCollatorCompareGetter:       builtinIntlCollatorCompareGetter,
+		nativeIntlCollatorCompare:             builtinIntlCollatorCompare,
+		nativeIntlCollatorResolvedOptions:     builtinIntlCollatorResolvedOptions,
 		nativeArrayFlat:                       builtinArrayFlat,
 		nativeArrayFlatMap:                    builtinArrayFlatMap,
 		nativeStringSearch:                    builtinStringSearch,
@@ -1186,7 +1186,7 @@ func builtinObjectCreate(execution *execution, _ memory.Ref, _ memory.Function, 
 		if !prototype.IsRef() {
 			return memory.Value{}, fmt.Errorf("%w: Object.create prototype must be null or an Object", ErrOperandType)
 		}
-		if _, err := execution.context.DerefObjectHeader(prototype.Ref()); err != nil {
+		if err := execution.context.CheckObjectLike(prototype.Ref()); err != nil {
 			return memory.Value{}, fmt.Errorf("%w: Object.create prototype: %v", ErrOperandType, err)
 		}
 	}
@@ -1357,8 +1357,7 @@ func (execution *execution) objectGetPrototypeOf(target memory.Value) (memory.Va
 		switch kind {
 		case memory.HeapObject, memory.HeapArray, memory.HeapFunction, memory.HeapPromise,
 			memory.HeapMap, memory.HeapSet, memory.HeapError, memory.HeapIterator:
-			header, err := execution.context.DerefObjectHeader(ref)
-			return header.Prototype, err
+			return execution.context.ObjectPrototype(ref)
 		case memory.HeapString:
 			return memory.RefValue(execution.context.intrinsics.StringPrototype), nil
 		case memory.HeapSymbol:
@@ -1630,7 +1629,7 @@ func builtinArrayToLocaleString(execution *execution, _ memory.Ref, _ memory.Fun
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1639,7 +1638,7 @@ func builtinArrayToLocaleString(execution *execution, _ memory.Ref, _ memory.Fun
 		return memory.Value{}, err
 	}
 	var builder strings.Builder
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		if index != 0 {
 			builder.WriteByte(',')
 		}
@@ -1687,12 +1686,12 @@ func builtinArrayPush(execution *execution, _ memory.Ref, _ memory.Function, thi
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	for index, value := range arguments {
-		position := uint64(snapshot.Length) + uint64(index)
+		position := uint64(arrayLength) + uint64(index)
 		if position >= uint64(math.MaxUint32) {
 			return memory.Value{}, memory.ErrInvalidIndex
 		}
@@ -1700,7 +1699,7 @@ func builtinArrayPush(execution *execution, _ memory.Ref, _ memory.Function, thi
 			return memory.Value{}, err
 		}
 	}
-	return memory.NumberValue(float64(snapshot.Length) + float64(len(arguments))), nil
+	return memory.NumberValue(float64(arrayLength) + float64(len(arguments))), nil
 }
 
 func builtinArrayPop(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, _ []memory.Value) (memory.Value, error) {
@@ -1708,11 +1707,11 @@ func builtinArrayPop(execution *execution, _ memory.Ref, _ memory.Function, this
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
-	if err != nil || snapshot.Length == 0 {
+	arrayLength, err := execution.context.ArrayLength(array)
+	if err != nil || arrayLength == 0 {
 		return memory.UndefinedValue(), err
 	}
-	index := snapshot.Length - 1
+	index := arrayLength - 1
 	value, found, err := execution.context.ArrayElement(array, index)
 	if err != nil {
 		return memory.Value{}, err
@@ -1741,14 +1740,14 @@ func builtinArrayJoin(execution *execution, _ memory.Ref, _ memory.Function, thi
 			return memory.Value{}, err
 		}
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	text := ""
-	for index := uint32(0); index < snapshot.Length; index++ {
+	var builder strings.Builder
+	for index := uint32(0); index < arrayLength; index++ {
 		if index != 0 {
-			text += separator
+			builder.WriteString(separator)
 		}
 		value, found, err := execution.context.ArrayElement(array, index)
 		if err != nil {
@@ -1761,9 +1760,9 @@ func builtinArrayJoin(execution *execution, _ memory.Ref, _ memory.Function, thi
 		if err != nil {
 			return memory.Value{}, err
 		}
-		text += part
+		builder.WriteString(part)
 	}
-	ref, err := execution.context.NewString(text)
+	ref, err := execution.context.NewString(builder.String())
 	return memory.RefValue(ref), err
 }
 
@@ -1772,11 +1771,11 @@ func builtinArraySlice(execution *execution, _ memory.Ref, _ memory.Function, th
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(array)
+	arrayLength, err := execution.context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	start, err := relativeIndex(execution, argument(arguments, 0), snapshot.Length, 0)
+	start, err := relativeIndex(execution, argument(arguments, 0), arrayLength, 0)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1784,7 +1783,7 @@ func builtinArraySlice(execution *execution, _ memory.Ref, _ memory.Function, th
 	if len(arguments) > 1 {
 		endValue = arguments[1]
 	}
-	end, err := relativeIndex(execution, endValue, snapshot.Length, snapshot.Length)
+	end, err := relativeIndex(execution, endValue, arrayLength, arrayLength)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -1821,7 +1820,7 @@ func requireObjectLike(context *TaskContext, value memory.Value, label string) (
 	if err != nil {
 		return memory.Ref{}, err
 	}
-	if _, err := context.DerefObjectHeader(ref); err != nil {
+	if err := context.CheckObjectLike(ref); err != nil {
 		return memory.Ref{}, fmt.Errorf("%w: %s", ErrOperandType, label)
 	}
 	return ref, nil

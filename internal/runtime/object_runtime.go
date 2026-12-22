@@ -339,7 +339,7 @@ func (execution *execution) hasOwnProperty(value memory.Value, key memory.Ref) (
 	case memory.HeapBigInt, memory.HeapSymbol:
 		return false, nil
 	}
-	if _, err := execution.context.DerefObjectHeader(value.Ref()); err != nil {
+	if err := execution.context.CheckObjectLike(value.Ref()); err != nil {
 		return false, err
 	}
 	_, found, err := execution.context.GetOwnPropertyDescriptor(value.Ref(), key)
@@ -404,7 +404,7 @@ func enumerableOwnPropertyKeys(execution *execution, value memory.Value) ([]memo
 		}
 		return keys, nil
 	}
-	if _, err := execution.context.DerefObjectHeader(value.Ref()); err != nil {
+	if err := execution.context.CheckObjectLike(value.Ref()); err != nil {
 		return nil, nil
 	}
 	strings, err := ownStringPropertyKeys(execution, value, false)

@@ -55,39 +55,56 @@ Copying or promoting a graph clones string bytes into the destination region;
 publishing or transferring a graph preserves its existing Ref identity.
 
 Inline scalar `Value` instances cover `undefined`, `null`, booleans, and
-numbers. A string used by another heap object is represented by `RefValue`, so
-the ordinary object and region write barriers account for that edge.
+numbers at the public API boundary. Inside Store-managed containers, scalar
+fields and `Ref`s pack into pointer-free 8-byte NaN-boxed `compactValue` slots:
+canonicalized IEEE-754 doubles occupy raw bit patterns while JS sentinels,
+sparse array holes, TDZ markers, and inline `Ref`s (`Region:19/Slot:19/Gen:12`,
+with an automatic overflow table for wider coordinates) use negative quiet-NaN
+tags. A string used by another heap object is represented by `RefValue`, so the
+ordinary object and region write barriers account for that edge.
 
 ### Object
 
-Native Objects, Functions, Arrays, Errors, Maps, Sets, and Promises share a
-physical `ObjectHeader` containing a null-or-object-like prototype and
-insertion-ordered own properties. Property names are native String refs; equal
-String contents select the same property even when they arrive through
-different Refs. Prototype, name, and value references all pass through the
-counted write barrier.
+Native Objects, Functions, Arrays, Errors, Maps, Sets, Iterators, and Promises
+share a 40-byte internal `objectHeader` containing a packed prototype, packed
+property slot `compactValue`s, integrity flags, and a 32-bit `objectShape` ID.
+Named property descriptors and slot offsets live in deduplicated Store shape
+transition trees rather than per-object descriptor slices; task-local shapes
+reuse live canonical keys when lifetime-compatible and rebind dead task shapes
+in place after scratch teardown. Property names are native String or Symbol
+refs, and equal String contents select the same property even when they arrive
+through different Refs. Prototype, name, and value references all pass through
+the counted write barrier.
 
-`SetProperty`, `GetOwnProperty`, and `DeleteProperty` deliberately implement
-own storage only. Prototype-chain lookup, accessor invocation, coercion, and
-ECMAScript key ordering belong to the interpreter layer.
+`SetProperty`, `GetOwnProperty`, and `DeleteProperty` implement own storage,
+while `TryGetPropertyIC`, `SetOwnPropertyIC`, and `TrySetPropertyIC` provide
+single-lock shape-checked inline-cache fast paths for the bytecode interpreter.
+Accessor invocation, coercion, Proxy traps, and ECMAScript key ordering belong
+to the interpreter layer.
 
 ### Array
 
-Native Arrays store a uint32 length and insertion-independent, index-sorted
-sparse elements. A missing index is a hole and remains distinct from a present
-`UndefinedValue`. Setting an element can extend length, deleting preserves
-length, and shrinking length removes and unlinks every truncated element.
+Native Arrays store a uint32 length (`ArrayLength` reads it in O(1) without
+cloning elements) over a hybrid dense `compactValue` prefix and index-sorted
+sparse tail. A missing index is encoded via a `compactHole` sentinel in the
+dense prefix (or omitted in the sparse tail) and remains distinct from a
+present `UndefinedValue`. Setting an element can extend length, deleting
+preserves length, and shrinking length removes and unlinks every truncated
+element.
 
 Array element references use the ordinary counted barrier. Copy and Promote
 preserve holes, length, ordering, and shared aliases.
 
 ### Context
 
-Native Contexts are lexical environments with a null-or-Context parent and
-insertion-ordered String-named bindings. Declaration and initialization are
-separate, so the temporal dead zone remains distinct from an initialized
-`undefined`. Bindings record mutability, and assignment updates the nearest
-binding in a cycle-checked parent chain.
+Native Contexts are lexical environments stored in a 40-byte internal record
+with a packed null-or-Context parent, packed binding values, and a shared
+`contextLayout` ID deduplicating insertion-ordered String-named binding
+descriptors across identical scopes. Declaration and initialization are
+separate (`compactUninitialized` marks the temporal dead zone), so TDZ remains
+distinct from an initialized `undefined`. Bindings record mutability and
+optional indirect module aliases, and assignment updates the nearest binding in
+a cycle-checked parent chain.
 
 Parent, name, and initialized value references are counted edges. Copy and
 Promote preserve parent structure, binding order, initialization, mutability,
@@ -267,6 +284,6 @@ released. Copy and Promote preserve the opaque identity triple.
 
 ## Deliberate boundaries
 
-These native payloads are not yet ECMAScript implementations. String
-interning, ropes, UTF-16 indexing, coercion, property descriptors, packed refs,
-and V8 heap integration are outside this layer.
+These native payloads remain storage and ownership primitives independent from
+V8 internals. Ropes, UTF-16 string indexing, JS type coercion, accessor
+execution, and V8 heap integration stay outside this layer.

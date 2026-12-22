@@ -135,8 +135,9 @@ func (store *Store) declareIndirectBindingLocked(owner ownership.OwnerID, contex
 		return err
 	}
 
+	canonicalName := store.canonicalBindingNameForTransitionLocked(owner, region, slot.context().layout, name, nameText, false, true)
 	prepared := make([]Value, 0, 3)
-	for _, value := range []Value{RefValue(name), RefValue(targetContext), RefValue(targetName)} {
+	for _, value := range []Value{RefValue(canonicalName), RefValue(targetContext), RefValue(targetName)} {
 		linked, linkErr := store.replaceValueLocked(owner, region, slot, Value{}, value, internal)
 		if linkErr != nil {
 			for index := len(prepared) - 1; index >= 0; index-- {
@@ -169,7 +170,8 @@ func (store *Store) declareBindingLocked(owner ownership.OwnerID, context, name 
 	} else if index >= 0 {
 		return fmt.Errorf("%w: %q", ErrBindingExists, nameText)
 	}
-	preparedName, err := store.replaceValueLocked(owner, region, slot, Value{}, RefValue(name), internal)
+	canonicalName := store.canonicalBindingNameForTransitionLocked(owner, region, slot.context().layout, name, nameText, mutable, false)
+	preparedName, err := store.replaceValueLocked(owner, region, slot, Value{}, RefValue(canonicalName), internal)
 	if err != nil {
 		return err
 	}

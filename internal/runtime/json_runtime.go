@@ -3,6 +3,7 @@ package runtime
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
 )
+
+const maxJSONNestingDepth = 512
 
 // installJSONBuiltins creates the task-local JSON namespace. Keeping it in the
 // RegionStore means the namespace, its methods, and values produced by parse
@@ -43,66 +46,84 @@ func builtinJSONParse(execution *execution, _ memory.Ref, _ memory.Function, _ m
 	if err != nil {
 		return memory.Value{}, err
 	}
+	if !json.Valid([]byte(text)) {
+		return memory.Value{}, fmt.Errorf("%w: invalid JSON", ErrOperandType)
+	}
 	decoder := json.NewDecoder(strings.NewReader(text))
 	decoder.UseNumber()
-	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
-		return memory.Value{}, fmt.Errorf("%w: invalid JSON: %v", ErrOperandType, err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err == nil {
-		return memory.Value{}, fmt.Errorf("%w: invalid trailing JSON data", ErrOperandType)
-	}
-	return allocateJSONValue(execution.context, decoded)
+	return decodeJSONTokenValue(execution.context, decoder, 0)
 }
 
-func allocateJSONValue(context *TaskContext, decoded any) (memory.Value, error) {
-	switch value := decoded.(type) {
+func decodeJSONTokenValue(context *TaskContext, decoder *json.Decoder, depth int) (memory.Value, error) {
+	if depth > maxJSONNestingDepth {
+		return memory.Value{}, fmt.Errorf("%w: JSON nesting exceeds %d", ErrOperandType, maxJSONNestingDepth)
+	}
+	tok, err := decoder.Token()
+	if err != nil {
+		return memory.Value{}, fmt.Errorf("%w: invalid JSON: %v", ErrOperandType, err)
+	}
+	switch value := tok.(type) {
 	case nil:
 		return memory.NullValue(), nil
 	case bool:
 		return memory.BoolValue(value), nil
 	case json.Number:
-		number, err := strconv.ParseFloat(string(value), 64)
-		if err != nil {
+		number, parseErr := strconv.ParseFloat(string(value), 64)
+		if parseErr != nil && !errors.Is(parseErr, strconv.ErrRange) {
 			return memory.Value{}, fmt.Errorf("%w: invalid JSON number %q", ErrOperandType, value)
 		}
 		return memory.NumberValue(number), nil
 	case string:
 		return newStringValue(context, value)
-	case []any:
-		array, err := context.NewArray(uint32(len(value)))
-		if err != nil {
-			return memory.Value{}, err
-		}
-		for index, item := range value {
-			itemValue, itemErr := allocateJSONValue(context, item)
-			if itemErr != nil {
-				return memory.Value{}, itemErr
+	case json.Delim:
+		switch value {
+		case '[':
+			array, allocErr := context.NewArray(0)
+			if allocErr != nil {
+				return memory.Value{}, allocErr
 			}
-			if itemErr := context.SetArrayElement(array, uint32(index), itemValue); itemErr != nil {
-				return memory.Value{}, itemErr
+			for index := uint32(0); decoder.More(); index++ {
+				itemValue, itemErr := decodeJSONTokenValue(context, decoder, depth+1)
+				if itemErr != nil {
+					return memory.Value{}, itemErr
+				}
+				if itemErr := context.SetArrayElement(array, index, itemValue); itemErr != nil {
+					return memory.Value{}, itemErr
+				}
 			}
-		}
-		return memory.RefValue(array), nil
-	case map[string]any:
-		object, err := context.NewHeapObject()
-		if err != nil {
-			return memory.Value{}, err
-		}
-		for name, item := range value {
-			itemValue, itemErr := allocateJSONValue(context, item)
-			if itemErr != nil {
-				return memory.Value{}, itemErr
+			if _, closeErr := decoder.Token(); closeErr != nil {
+				return memory.Value{}, fmt.Errorf("%w: invalid JSON array: %v", ErrOperandType, closeErr)
 			}
-			if itemErr := defineData(context, object, name, itemValue, true, true, true); itemErr != nil {
-				return memory.Value{}, itemErr
+			return memory.RefValue(array), nil
+		case '{':
+			object, allocErr := context.NewHeapObject()
+			if allocErr != nil {
+				return memory.Value{}, allocErr
 			}
+			for decoder.More() {
+				keyTok, keyErr := decoder.Token()
+				if keyErr != nil {
+					return memory.Value{}, fmt.Errorf("%w: invalid JSON object key: %v", ErrOperandType, keyErr)
+				}
+				name, ok := keyTok.(string)
+				if !ok {
+					return memory.Value{}, fmt.Errorf("%w: invalid JSON object key %T", ErrOperandType, keyTok)
+				}
+				itemValue, itemErr := decodeJSONTokenValue(context, decoder, depth+1)
+				if itemErr != nil {
+					return memory.Value{}, itemErr
+				}
+				if itemErr := defineData(context, object, name, itemValue, true, true, true); itemErr != nil {
+					return memory.Value{}, itemErr
+				}
+			}
+			if _, closeErr := decoder.Token(); closeErr != nil {
+				return memory.Value{}, fmt.Errorf("%w: invalid JSON object: %v", ErrOperandType, closeErr)
+			}
+			return memory.RefValue(object), nil
 		}
-		return memory.RefValue(object), nil
-	default:
-		return memory.Value{}, fmt.Errorf("%w: unsupported decoded JSON value %T", ErrOperandType, decoded)
 	}
+	return memory.Value{}, fmt.Errorf("%w: unsupported decoded JSON token %T", ErrOperandType, tok)
 }
 
 func builtinJSONStringify(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
@@ -191,12 +212,12 @@ func encodeJSONValue(execution *execution, value memory.Value, stack map[memory.
 		if err != nil {
 			return "", false, err
 		}
-		array, err := execution.context.DerefArray(arrayRef)
+		arrayLength, err := execution.context.ArrayLength(arrayRef)
 		if err != nil {
 			return "", false, err
 		}
-		parts := make([]string, array.Length)
-		for index := uint32(0); index < array.Length; index++ {
+		parts := make([]string, arrayLength)
+		for index := uint32(0); index < arrayLength; index++ {
 			key, keyErr := execution.context.NewString(strconv.FormatUint(uint64(index), 10))
 			if keyErr != nil {
 				return "", false, keyErr

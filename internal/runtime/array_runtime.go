@@ -13,15 +13,15 @@ func builtinArrayFill(execution *execution, _ memory.Ref, _ memory.Function, thi
 	if err != nil {
 		return memory.Value{}, err
 	}
-	array, err := execution.context.DerefArray(arrayRef)
+	arrayLength, err := execution.context.ArrayLength(arrayRef)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	start, err := relativeIndex(execution, argument(arguments, 1), array.Length, 0)
+	start, err := relativeIndex(execution, argument(arguments, 1), arrayLength, 0)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	end, err := relativeIndex(execution, argument(arguments, 2), array.Length, array.Length)
+	end, err := relativeIndex(execution, argument(arguments, 2), arrayLength, arrayLength)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -42,12 +42,12 @@ func builtinArrayReverse(execution *execution, _ memory.Ref, _ memory.Function, 
 	if err != nil {
 		return memory.Value{}, err
 	}
-	array, err := execution.context.DerefArray(arrayRef)
+	arrayLength, err := execution.context.ArrayLength(arrayRef)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	for lower := uint32(0); lower < array.Length/2; lower++ {
-		upper := array.Length - lower - 1
+	for lower := uint32(0); lower < arrayLength/2; lower++ {
+		upper := arrayLength - lower - 1
 		lowerKey, err := execution.context.NewString(strconv.FormatUint(uint64(lower), 10))
 		if err != nil {
 			return memory.Value{}, err
@@ -132,7 +132,7 @@ func builtinArrayFlatMap(execution *execution, _ memory.Ref, _ memory.Function, 
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := execution.context.DerefArray(arrayRef)
+	arrayLength, err := execution.context.ArrayLength(arrayRef)
 	if err != nil {
 		return memory.Value{}, err
 	}
@@ -142,7 +142,7 @@ func builtinArrayFlatMap(execution *execution, _ memory.Ref, _ memory.Function, 
 	}
 	next := uint64(0)
 	thisArg := argument(arguments, 1)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLength; index++ {
 		value, found, err := execution.context.ArrayElement(arrayRef, index)
 		if err != nil {
 			return memory.Value{}, err

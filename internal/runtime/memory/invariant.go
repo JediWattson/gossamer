@@ -295,13 +295,13 @@ func (store *Store) CheckInvariants() error {
 					if slot.function().Kind != FunctionBytecode || slot.function().Constructible {
 						return invariantError("Function %s has an invalid lexical receiver", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation})
 					}
-				} else if slot.function().LexicalThis != (Value{}) {
+				} else if slot.function().lexicalThis != compactUndefined {
 					return invariantError("Function %s retains a lexical receiver in dynamic mode", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation})
 				}
-				if err := store.checkOptionalTypedRefLocked(slot.function().Name, HeapString, "Function name"); err != nil {
+				if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(slot.function().name), HeapString, "Function name"); err != nil {
 					return err
 				}
-				if err := store.checkOptionalTypedRefLocked(slot.function().Environment, HeapContext, "Function environment"); err != nil {
+				if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(slot.function().environment), HeapContext, "Function environment"); err != nil {
 					return err
 				}
 			case HeapPromise:
@@ -309,17 +309,17 @@ func (store *Store) CheckInvariants() error {
 				if slot.promise().State > PromiseRejected {
 					return invariantError("Promise %s has invalid state %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot.promise().State)
 				}
-				if slot.promise().State == PromisePending && slot.promise().Result != (Value{}) {
+				if slot.promise().State == PromisePending && slot.promise().result != compactUndefined {
 					return invariantError("pending Promise %s retains a result", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation})
 				}
-				for reactionIndex, reaction := range slot.promise().Reactions {
-					if err := store.checkOptionalTypedRefLocked(reaction.OnFulfilled, HeapFunction, fmt.Sprintf("Promise reaction %d fulfillment handler", reactionIndex)); err != nil {
+				for reactionIndex, reaction := range slot.promise().reactions {
+					if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(reaction.onFulfilled), HeapFunction, fmt.Sprintf("Promise reaction %d fulfillment handler", reactionIndex)); err != nil {
 						return err
 					}
-					if err := store.checkOptionalTypedRefLocked(reaction.OnRejected, HeapFunction, fmt.Sprintf("Promise reaction %d rejection handler", reactionIndex)); err != nil {
+					if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(reaction.onRejected), HeapFunction, fmt.Sprintf("Promise reaction %d rejection handler", reactionIndex)); err != nil {
 						return err
 					}
-					if err := store.checkOptionalTypedRefLocked(reaction.Downstream, HeapPromise, fmt.Sprintf("Promise reaction %d downstream", reactionIndex)); err != nil {
+					if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(reaction.downstream), HeapPromise, fmt.Sprintf("Promise reaction %d downstream", reactionIndex)); err != nil {
 						return err
 					}
 				}
@@ -421,17 +421,17 @@ func (store *Store) CheckInvariants() error {
 				if slot.errorObject().Kind.Name() == "" {
 					return invariantError("Error %s has invalid kind %d", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, slot.errorObject().Kind)
 				}
-				if err := store.checkOptionalTypedRefLocked(slot.errorObject().Message, HeapString, "Error message"); err != nil {
+				if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(slot.errorObject().message), HeapString, "Error message"); err != nil {
 					return err
 				}
-				if err := store.checkOptionalTypedRefLocked(slot.errorObject().Stack, HeapString, "Error stack"); err != nil {
+				if err := store.checkOptionalTypedRefLocked(store.unpackValueLocked(slot.errorObject().stack), HeapString, "Error stack"); err != nil {
 					return err
 				}
-				if !slot.errorObject().HasCause && slot.errorObject().Cause != (Value{}) {
+				if !slot.errorObject().HasCause && slot.errorObject().cause != compactUndefined {
 					return invariantError("Error %s retains an absent cause", Ref{Region: id, Slot: uint32(index), Gen: slot.Generation})
 				}
-				if slot.errorObject().Kind != ErrorAggregate && len(slot.errorObject().Errors) != 0 {
-					return invariantError("%s %s retains %d aggregate members", slot.errorObject().Kind.Name(), Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, len(slot.errorObject().Errors))
+				if slot.errorObject().Kind != ErrorAggregate && len(slot.errorObject().errors) != 0 {
+					return invariantError("%s %s retains %d aggregate members", slot.errorObject().Kind.Name(), Ref{Region: id, Slot: uint32(index), Gen: slot.Generation}, len(slot.errorObject().errors))
 				}
 			case HeapWeakMap:
 				liveWeakMaps++

@@ -223,19 +223,19 @@ func (realm *Realm) webSocketAddEventListener(context *browserruntime.TaskContex
 	if err != nil {
 		return memory.Value{}, err
 	}
-	snapshot, err := context.DerefArray(array)
+	arrayLen, err := context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLen; index++ {
 		if existing, found, _ := context.ArrayElement(array, index); found && existing == callback {
 			return memory.UndefinedValue(), nil
 		}
 	}
-	if err := context.SetArrayElement(array, snapshot.Length, callback); err != nil {
+	if err := context.SetArrayElement(array, arrayLen, callback); err != nil {
 		return memory.Value{}, err
 	}
-	return memory.UndefinedValue(), context.SetArrayLength(array, snapshot.Length+1)
+	return memory.UndefinedValue(), context.SetArrayLength(array, arrayLen+1)
 }
 
 func (realm *Realm) webSocketRemoveEventListener(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
@@ -251,12 +251,12 @@ func (realm *Realm) webSocketRemoveEventListener(context *browserruntime.TaskCon
 	if err != nil || array == (memory.Ref{}) {
 		return memory.UndefinedValue(), err
 	}
-	snapshot, err := context.DerefArray(array)
+	arrayLen, err := context.ArrayLength(array)
 	if err != nil {
 		return memory.Value{}, err
 	}
 	write := uint32(0)
-	for index := uint32(0); index < snapshot.Length; index++ {
+	for index := uint32(0); index < arrayLen; index++ {
 		value, found, readErr := context.ArrayElement(array, index)
 		if readErr != nil {
 			return memory.Value{}, readErr
@@ -404,12 +404,12 @@ func (realm *Realm) DispatchWebSocket(host browser.Host, id browser.WebSocketID,
 		result = errors.Join(result, fmt.Errorf("nativeengine: read WebSocket %d %s listeners: %w", id, eventType, listenerErr))
 	}
 	if listeners != (memory.Ref{}) {
-		snapshot, snapshotErr := context.DerefArray(listeners)
+		listenersLen, snapshotErr := context.ArrayLength(listeners)
 		if snapshotErr != nil {
 			result = errors.Join(result, fmt.Errorf("nativeengine: snapshot WebSocket %d %s listeners %s: %w", id, eventType, listeners, snapshotErr))
 		}
 		if snapshotErr == nil {
-			for index := uint32(0); index < snapshot.Length; index++ {
+			for index := uint32(0); index < listenersLen; index++ {
 				callback, found, readErr := context.ArrayElement(listeners, index)
 				if readErr != nil {
 					result = errors.Join(result, fmt.Errorf("nativeengine: read WebSocket %d %s listener %d: %w", id, eventType, index, readErr))
