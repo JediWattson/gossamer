@@ -3,7 +3,9 @@ package nativeengine
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
+	"strings"
 
 	browserruntime "github.com/JediWattson/gossamer/internal/runtime"
 	"github.com/JediWattson/gossamer/internal/runtime/memory"
@@ -35,6 +37,23 @@ const (
 	nativeArrayBufferConstructor
 	nativeArrayBufferIsView
 	nativeArrayBufferSlice
+	nativeTypedArrayReverse
+	nativeTypedArrayAt
+	nativeTypedArrayIndexOf
+	nativeTypedArrayLastIndexOf
+	nativeTypedArrayIncludes
+	nativeTypedArrayJoin
+	nativeTypedArrayCopyWithin
+	nativeTypedArrayForEach
+	nativeTypedArrayMap
+	nativeTypedArrayFilter
+	nativeTypedArrayEvery
+	nativeTypedArraySome
+	nativeTypedArrayFind
+	nativeTypedArrayFindIndex
+	nativeTypedArrayReduce
+	nativeTypedArrayReduceRight
+	nativeTypedArraySort
 )
 
 const (
@@ -227,6 +246,15 @@ func (realm *Realm) newUint8ArrayConstructor(context *browserruntime.TaskContext
 	}{
 		{"set", 1, nativeUint8ArraySet}, {"slice", 2, nativeUint8ArraySlice},
 		{"subarray", 2, nativeUint8ArraySubarray}, {"fill", 1, nativeUint8ArrayFill},
+		{"reverse", 0, nativeTypedArrayReverse}, {"at", 1, nativeTypedArrayAt},
+		{"indexOf", 1, nativeTypedArrayIndexOf}, {"lastIndexOf", 1, nativeTypedArrayLastIndexOf},
+		{"includes", 1, nativeTypedArrayIncludes}, {"join", 1, nativeTypedArrayJoin},
+		{"toString", 0, nativeTypedArrayJoin}, {"copyWithin", 2, nativeTypedArrayCopyWithin},
+		{"forEach", 1, nativeTypedArrayForEach}, {"map", 1, nativeTypedArrayMap},
+		{"filter", 1, nativeTypedArrayFilter}, {"every", 1, nativeTypedArrayEvery},
+		{"some", 1, nativeTypedArraySome}, {"find", 1, nativeTypedArrayFind},
+		{"findIndex", 1, nativeTypedArrayFindIndex}, {"reduce", 1, nativeTypedArrayReduce},
+		{"reduceRight", 1, nativeTypedArrayReduceRight}, {"sort", 1, nativeTypedArraySort},
 	} {
 		function, err := realm.newNativeFunction(context, method.name, method.arity, method.id)
 		if err != nil {
@@ -728,6 +756,584 @@ func (realm *Realm) uint8ArrayFill(context *browserruntime.TaskContext, this mem
 	}
 	for index := start; index < end; index++ {
 		if err := context.WriteTypedArrayElement(this.Ref(), index, value); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return this, nil
+}
+
+func (realm *Realm) typedArrayReverse(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if view.Length < 2 {
+		return this, nil
+	}
+	lo, hi := uint64(0), view.Length-1
+	for lo < hi {
+		a, err := context.ReadTypedArrayElement(this.Ref(), lo)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		b, err := context.ReadTypedArrayElement(this.Ref(), hi)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if err := context.WriteTypedArrayElement(this.Ref(), lo, b); err != nil {
+			return memory.Value{}, err
+		}
+		if err := context.WriteTypedArrayElement(this.Ref(), hi, a); err != nil {
+			return memory.Value{}, err
+		}
+		lo++
+		hi--
+	}
+	return this, nil
+}
+
+func (realm *Realm) typedArrayAt(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	idx, err := typedArraySignedIndex(context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if idx < 0 {
+		idx += int64(view.Length)
+	}
+	if idx < 0 || uint64(idx) >= view.Length {
+		return memory.UndefinedValue(), nil
+	}
+	v, err := context.ReadTypedArrayElement(this.Ref(), uint64(idx))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	return memory.NumberValue(v), nil
+}
+
+func (realm *Realm) typedArrayIndexOf(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	search := argument(arguments, 0)
+	if search.Kind() != memory.ValueNumber || view.Length == 0 {
+		return memory.NumberValue(-1), nil
+	}
+	target := search.Number()
+	if math.IsNaN(target) {
+		return memory.NumberValue(-1), nil
+	}
+	start := int64(0)
+	if len(arguments) > 1 && arguments[1].Kind() != memory.ValueUndefined {
+		start, err = typedArraySignedIndex(context, arguments[1])
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if start < 0 {
+			start += int64(view.Length)
+			if start < 0 {
+				start = 0
+			}
+		}
+	}
+	for i := uint64(start); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if v == target {
+			return memory.NumberValue(float64(i)), nil
+		}
+	}
+	return memory.NumberValue(-1), nil
+}
+
+func (realm *Realm) typedArrayLastIndexOf(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	search := argument(arguments, 0)
+	if search.Kind() != memory.ValueNumber || view.Length == 0 {
+		return memory.NumberValue(-1), nil
+	}
+	target := search.Number()
+	if math.IsNaN(target) {
+		return memory.NumberValue(-1), nil
+	}
+	start := int64(view.Length) - 1
+	if len(arguments) > 1 {
+		start, err = typedArraySignedIndex(context, arguments[1])
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if start < 0 {
+			start += int64(view.Length)
+		} else if uint64(start) >= view.Length {
+			start = int64(view.Length) - 1
+		}
+	}
+	for i := start; i >= 0; i-- {
+		v, err := context.ReadTypedArrayElement(this.Ref(), uint64(i))
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if v == target {
+			return memory.NumberValue(float64(i)), nil
+		}
+	}
+	return memory.NumberValue(-1), nil
+}
+
+func (realm *Realm) typedArrayIncludes(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	search := argument(arguments, 0)
+	if search.Kind() != memory.ValueNumber || view.Length == 0 {
+		return memory.BoolValue(false), nil
+	}
+	target := search.Number()
+	start := int64(0)
+	if len(arguments) > 1 && arguments[1].Kind() != memory.ValueUndefined {
+		start, err = typedArraySignedIndex(context, arguments[1])
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if start < 0 {
+			start += int64(view.Length)
+			if start < 0 {
+				start = 0
+			}
+		}
+	}
+	for i := uint64(start); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if v == target || (math.IsNaN(v) && math.IsNaN(target)) {
+			return memory.BoolValue(true), nil
+		}
+	}
+	return memory.BoolValue(false), nil
+}
+
+func (realm *Realm) typedArrayJoin(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	sep := ","
+	if len(arguments) > 0 && arguments[0].Kind() != memory.ValueUndefined {
+		sep, err = stringArgument(context, arguments, 0)
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	var b strings.Builder
+	for i := uint64(0); i < view.Length; i++ {
+		if i > 0 {
+			b.WriteString(sep)
+		}
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		b.WriteString(strconv.FormatFloat(v, 'f', -1, 64))
+	}
+	return newString(context, b.String())
+}
+
+func (realm *Realm) typedArrayCopyWithin(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	n := int64(view.Length)
+	clamp := func(v int64) int64 {
+		if v < 0 {
+			v += n
+			if v < 0 {
+				return 0
+			}
+			return v
+		}
+		if v > n {
+			return n
+		}
+		return v
+	}
+	toIdx, err := typedArraySignedIndex(context, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	fromIdx, err := typedArraySignedIndex(context, argument(arguments, 1))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	endIdx := n
+	if len(arguments) > 2 && arguments[2].Kind() != memory.ValueUndefined {
+		endIdx, err = typedArraySignedIndex(context, arguments[2])
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	to := clamp(toIdx)
+	from := clamp(fromIdx)
+	final := clamp(endIdx)
+	count := final - from
+	if n-to < count {
+		count = n - to
+	}
+	if count <= 0 {
+		return this, nil
+	}
+	tmp := make([]float64, count)
+	for i := int64(0); i < count; i++ {
+		tmp[i], err = context.ReadTypedArrayElement(this.Ref(), uint64(from+i))
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	for i := int64(0); i < count; i++ {
+		if err := context.WriteTypedArrayElement(this.Ref(), uint64(to+i), tmp[i]); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return this, nil
+}
+
+func (realm *Realm) typedArrayForEach(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if _, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return memory.UndefinedValue(), nil
+}
+
+func (realm *Realm) typedArrayMap(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, elemSize, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	result, err := newTypedArrayZeroed(context, view.Element, elemSize, view.Length)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		mapped, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		num, err := typedArrayNumber(context, mapped)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if err := context.WriteTypedArrayElement(result.Ref(), i, num); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return result, nil
+}
+
+func (realm *Realm) typedArrayFilter(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, elemSize, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	kept := make([]float64, 0)
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		ok, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if valueTruthy(ok) {
+			kept = append(kept, v)
+		}
+	}
+	result, err := newTypedArrayZeroed(context, view.Element, elemSize, uint64(len(kept)))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	for i, v := range kept {
+		if err := context.WriteTypedArrayElement(result.Ref(), uint64(i), v); err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return result, nil
+}
+
+func (realm *Realm) typedArrayEvery(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		ok, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if !valueTruthy(ok) {
+			return memory.BoolValue(false), nil
+		}
+	}
+	return memory.BoolValue(true), nil
+}
+
+func (realm *Realm) typedArraySome(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		ok, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if valueTruthy(ok) {
+			return memory.BoolValue(true), nil
+		}
+	}
+	return memory.BoolValue(false), nil
+}
+
+func (realm *Realm) typedArrayFind(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		ok, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if valueTruthy(ok) {
+			return memory.NumberValue(v), nil
+		}
+	}
+	return memory.UndefinedValue(), nil
+}
+
+func (realm *Realm) typedArrayFindIndex(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	thisArg := argument(arguments, 1)
+	for i := uint64(0); i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		ok, err := realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), thisArg, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if valueTruthy(ok) {
+			return memory.NumberValue(float64(i)), nil
+		}
+	}
+	return memory.NumberValue(-1), nil
+}
+
+func (realm *Realm) typedArrayReduce(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	var acc memory.Value
+	start := uint64(0)
+	if len(arguments) > 1 {
+		acc = arguments[1]
+	} else {
+		if view.Length == 0 {
+			return memory.Value{}, fmt.Errorf("%w: reduce of empty TypedArray with no initial value", browserruntime.ErrOperandType)
+		}
+		v, err := context.ReadTypedArrayElement(this.Ref(), 0)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		acc = memory.NumberValue(v)
+		start = 1
+	}
+	for i := start; i < view.Length; i++ {
+		v, err := context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+		acc, err = realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), memory.UndefinedValue(), acc, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return acc, nil
+}
+
+func (realm *Realm) typedArrayReduceRight(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	cb := argument(arguments, 0)
+	if !cb.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	var acc memory.Value
+	idx := int64(view.Length) - 1
+	if len(arguments) > 1 {
+		acc = arguments[1]
+	} else {
+		if view.Length == 0 {
+			return memory.Value{}, fmt.Errorf("%w: reduceRight of empty TypedArray with no initial value", browserruntime.ErrOperandType)
+		}
+		v, err := context.ReadTypedArrayElement(this.Ref(), uint64(idx))
+		if err != nil {
+			return memory.Value{}, err
+		}
+		acc = memory.NumberValue(v)
+		idx--
+	}
+	for i := idx; i >= 0; i-- {
+		v, err := context.ReadTypedArrayElement(this.Ref(), uint64(i))
+		if err != nil {
+			return memory.Value{}, err
+		}
+		acc, err = realm.interpreter.CallWithoutCheckpoint(context, cb.Ref(), memory.UndefinedValue(), acc, memory.NumberValue(v), memory.NumberValue(float64(i)), this)
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	return acc, nil
+}
+
+func (realm *Realm) typedArraySort(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	view, _, err := requireAnyTypedArray(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if view.Length < 2 {
+		return this, nil
+	}
+	compare := argument(arguments, 0)
+	hasCompare := compare.Kind() != memory.ValueUndefined
+	if hasCompare && !compare.IsRef() {
+		return memory.Value{}, browserruntime.ErrNotCallable
+	}
+	values := make([]float64, view.Length)
+	for i := uint64(0); i < view.Length; i++ {
+		values[i], err = context.ReadTypedArrayElement(this.Ref(), i)
+		if err != nil {
+			return memory.Value{}, err
+		}
+	}
+	var sortErr error
+	sort.SliceStable(values, func(i, j int) bool {
+		if sortErr != nil {
+			return false
+		}
+		if hasCompare {
+			res, err := realm.interpreter.CallWithoutCheckpoint(context, compare.Ref(), memory.UndefinedValue(), memory.NumberValue(values[i]), memory.NumberValue(values[j]))
+			if err != nil {
+				sortErr = err
+				return false
+			}
+			n, err := typedArrayNumber(context, res)
+			if err != nil {
+				sortErr = err
+				return false
+			}
+			return n < 0
+		}
+		a, b := values[i], values[j]
+		if math.IsNaN(a) {
+			return false
+		}
+		if math.IsNaN(b) {
+			return true
+		}
+		if a == 0 && b == 0 {
+			return math.Signbit(a) && !math.Signbit(b)
+		}
+		return a < b
+	})
+	if sortErr != nil {
+		return memory.Value{}, sortErr
+	}
+	for i, v := range values {
+		if err := context.WriteTypedArrayElement(this.Ref(), uint64(i), v); err != nil {
 			return memory.Value{}, err
 		}
 	}

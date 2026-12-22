@@ -57,12 +57,28 @@ func (compiler *functionCompiler) compileClassExpression(class *ast.ClassExpress
 		}
 	}
 
+	className := ""
+	hasInnerName := class.Name != nil && class.Name.Name != ""
+	if hasInnerName {
+		className = class.Name.Name
+		if err := compiler.emit(browserruntime.Instruction{Op: browserruntime.OpEnterScope}, class.Span()); err != nil {
+			return err
+		}
+		compiler.environmentDepth++
+		compiler.pushScope()
+		scope := compiler.scopes[len(compiler.scopes)-1]
+		scope[className] = binding{mutable: false, span: class.Name.Span(), kind: bindingLexical}
+		nameConst, err := compiler.stringConstant(className)
+		if err != nil {
+			return err
+		}
+		if err := compiler.emit(browserruntime.Instruction{Op: browserruntime.OpDeclareBinding, A: nameConst}, class.Name.Span()); err != nil {
+			return err
+		}
+	}
+
 	constructor := classConstructor(class)
 	constructorBody := classConstructorBody(class, constructor)
-	className := ""
-	if class.Name != nil {
-		className = class.Name.Name
-	}
 	function, err := compiler.compileNestedFunction(
 		className, constructor.Parameters, constructorBody, class.Span(), false, false,
 	)
@@ -80,6 +96,21 @@ func (compiler *functionCompiler) compileClassExpression(class *ast.ClassExpress
 	if err := compiler.initializeTemporary(classTemporary, class.Span()); err != nil {
 		return err
 	}
+	if hasInnerName {
+		if err := compiler.loadTemporary(classTemporary, class.Span()); err != nil {
+			return err
+		}
+		nameConst, err := compiler.stringConstant(className)
+		if err != nil {
+			return err
+		}
+		if err := compiler.emit(browserruntime.Instruction{Op: browserruntime.OpInitializeBinding, A: nameConst}, class.Name.Span()); err != nil {
+			return err
+		}
+		if err := compiler.emit(browserruntime.Instruction{Op: browserruntime.OpPop}, class.Name.Span()); err != nil {
+			return err
+		}
+	}
 
 	if class.SuperClass != nil {
 		if err := compiler.compileClassInheritance(classTemporary, class.SuperBinding, class.Span()); err != nil {
@@ -87,14 +118,32 @@ func (compiler *functionCompiler) compileClassExpression(class *ast.ClassExpress
 		}
 	}
 	for _, element := range class.Elements {
-		if element.Kind == ast.ClassConstructor || element.Kind == ast.ClassField && !element.Static {
+		if element.Kind == ast.ClassConstructor || element.Kind == ast.ClassField {
 			continue
 		}
 		if err := compiler.compileClassElement(classTemporary, element); err != nil {
 			return err
 		}
 	}
-	return compiler.loadTemporary(classTemporary, class.Span())
+	for _, element := range class.Elements {
+		if element.Kind != ast.ClassField || !element.Static {
+			continue
+		}
+		if err := compiler.compileClassElement(classTemporary, element); err != nil {
+			return err
+		}
+	}
+	if err := compiler.loadTemporary(classTemporary, class.Span()); err != nil {
+		return err
+	}
+	if hasInnerName {
+		compiler.popScope()
+		if err := compiler.emit(browserruntime.Instruction{Op: browserruntime.OpLeaveScope}, class.Span()); err != nil {
+			return err
+		}
+		compiler.environmentDepth--
+	}
+	return nil
 }
 
 func classConstructor(class *ast.ClassExpression) *ast.FunctionExpression {

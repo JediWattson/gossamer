@@ -30,6 +30,32 @@ func (intrinsics *Intrinsics) installNumericBuiltins(context *TaskContext) error
 	if err := defineData(context, intrinsics.NumberPrototype, "constructor", memory.RefValue(numberConstructor), true, false, true); err != nil {
 		return err
 	}
+	if err := defineData(context, bigIntConstructor, "prototype", memory.RefValue(intrinsics.BigIntPrototype), false, false, false); err != nil {
+		return err
+	}
+	if err := defineData(context, intrinsics.BigIntPrototype, "constructor", memory.RefValue(bigIntConstructor), true, false, true); err != nil {
+		return err
+	}
+	bigIntTag, err := context.NewString("BigInt")
+	if err != nil {
+		return err
+	}
+	if err := context.DefineProperty(intrinsics.BigIntPrototype, intrinsics.SymbolToStringTag, memory.DataProperty(memory.RefValue(bigIntTag), false, false, true)); err != nil {
+		return err
+	}
+	if err := installMethods(intrinsics, context, intrinsics.BigIntPrototype, []builtinMethod{
+		{"toString", 0, nativeBigIntToString},
+		{"toLocaleString", 0, nativeBigIntToLocaleString},
+		{"valueOf", 0, nativeBigIntValueOf},
+	}); err != nil {
+		return err
+	}
+	if err := installMethods(intrinsics, context, bigIntConstructor, []builtinMethod{
+		{"asIntN", 2, nativeBigIntAsIntN},
+		{"asUintN", 2, nativeBigIntAsUintN},
+	}); err != nil {
+		return err
+	}
 	if err := installMethods(intrinsics, context, intrinsics.NumberPrototype, []builtinMethod{
 		{"toString", 1, nativeNumberToString},
 		{"toLocaleString", 0, nativeNumberToLocaleString},
@@ -217,6 +243,128 @@ func builtinBigIntConstructor(execution *execution, _ memory.Ref, _ memory.Funct
 	default:
 		return memory.Value{}, fmt.Errorf("%w: value cannot be converted to BigInt", ErrOperandType)
 	}
+}
+
+func builtinBigIntToString(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	integer, ok, err := bigIntOperand(execution.context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: BigInt.prototype.toString requires a BigInt receiver", ErrOperandType)
+	}
+	radix := 10
+	if len(arguments) > 0 && arguments[0].Kind() != memory.ValueUndefined {
+		r, err := execution.toNumber(arguments[0])
+		if err != nil {
+			return memory.Value{}, err
+		}
+		if math.IsNaN(r) {
+			r = 0
+		} else if !math.IsInf(r, 0) {
+			r = math.Trunc(r)
+		}
+		if r < 2 || r > 36 {
+			return memory.Value{}, fmt.Errorf("%w: toString() radix must be between 2 and 36", memory.ErrInvalidIndex)
+		}
+		radix = int(r)
+	}
+	ref, err := execution.context.NewString(integer.Text(radix))
+	return memory.RefValue(ref), err
+}
+
+func builtinBigIntValueOf(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	_, ok, err := bigIntOperand(execution.context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: BigInt.prototype.valueOf requires a BigInt receiver", ErrOperandType)
+	}
+	return this, nil
+}
+
+func builtinBigIntToLocaleString(execution *execution, _ memory.Ref, _ memory.Function, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	integer, ok, err := bigIntOperand(execution.context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: BigInt.prototype.toLocaleString requires a BigInt receiver", ErrOperandType)
+	}
+	ref, err := execution.context.NewString(integer.Text(10))
+	return memory.RefValue(ref), err
+}
+
+func toIndexBits(execution *execution, value memory.Value) (uint64, error) {
+	if value.Kind() == memory.ValueUndefined {
+		return 0, nil
+	}
+	n, err := execution.toNumber(value)
+	if err != nil {
+		return 0, err
+	}
+	if math.IsNaN(n) || n == 0 {
+		return 0, nil
+	}
+	if math.IsInf(n, 0) {
+		return 0, fmt.Errorf("%w: invalid bit width", memory.ErrInvalidIndex)
+	}
+	n = math.Trunc(n)
+	if n < 0 || n > float64(1<<53-1) {
+		return 0, fmt.Errorf("%w: invalid bit width", memory.ErrInvalidIndex)
+	}
+	return uint64(n), nil
+}
+
+func builtinBigIntAsUintN(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	bitsWidth, err := toIndexBits(execution, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	integer, ok, err := bigIntOperand(execution.context, argument(arguments, 1))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: BigInt.asUintN requires a BigInt", ErrOperandType)
+	}
+	if bitsWidth == 0 {
+		return newComputedBigInt(execution.context, new(big.Int))
+	}
+	if bitsWidth > maximumComputedBigIntBytes*8 {
+		return memory.Value{}, fmt.Errorf("%w: BigInt bit width too large", memory.ErrInvalidIndex)
+	}
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(bitsWidth))
+	result := new(big.Int).Mod(integer, mod)
+	return newComputedBigInt(execution.context, result)
+}
+
+func builtinBigIntAsIntN(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {
+	bitsWidth, err := toIndexBits(execution, argument(arguments, 0))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	integer, ok, err := bigIntOperand(execution.context, argument(arguments, 1))
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !ok {
+		return memory.Value{}, fmt.Errorf("%w: BigInt.asIntN requires a BigInt", ErrOperandType)
+	}
+	if bitsWidth == 0 {
+		return newComputedBigInt(execution.context, new(big.Int))
+	}
+	if bitsWidth > maximumComputedBigIntBytes*8 {
+		return memory.Value{}, fmt.Errorf("%w: BigInt bit width too large", memory.ErrInvalidIndex)
+	}
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(bitsWidth))
+	half := new(big.Int).Lsh(big.NewInt(1), uint(bitsWidth-1))
+	result := new(big.Int).Mod(integer, mod)
+	if result.Cmp(half) >= 0 {
+		result.Sub(result, mod)
+	}
+	return newComputedBigInt(execution.context, result)
 }
 
 func builtinMathCLZ32(execution *execution, _ memory.Ref, _ memory.Function, _ memory.Value, arguments []memory.Value) (memory.Value, error) {

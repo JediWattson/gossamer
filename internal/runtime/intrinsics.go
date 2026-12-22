@@ -273,6 +273,11 @@ const (
 	nativeArrayWith
 	nativeWeakRefConstructor
 	nativeWeakRefDeref
+	nativeBigIntToString
+	nativeBigIntValueOf
+	nativeBigIntToLocaleString
+	nativeBigIntAsIntN
+	nativeBigIntAsUintN
 )
 
 // Intrinsics is one task-local instantiation of the native ECMAScript
@@ -301,6 +306,7 @@ type Intrinsics struct {
 	DatePrototype           memory.Ref
 	MathObject              memory.Ref
 	NumberPrototype         memory.Ref
+	BigIntPrototype         memory.Ref
 	RegExpPrototype         memory.Ref
 	WeakMapPrototype        memory.Ref
 	WeakSetPrototype        memory.Ref
@@ -335,7 +341,7 @@ type Intrinsics struct {
 	WeakSetConstructor        memory.Ref
 }
 
-const intrinsicRootCount = 52
+const intrinsicRootCount = 53
 
 // Roots returns every Ref needed to carry one intrinsic environment across an
 // explicit ownership boundary. The ordering is private to this package and is
@@ -420,6 +426,7 @@ func (intrinsics *Intrinsics) rootArray() [intrinsicRootCount]memory.Ref {
 		intrinsics.AggregateErrorPrototype,
 		intrinsics.AggregateErrorConstructor,
 		intrinsics.SymbolAsyncIterator,
+		intrinsics.BigIntPrototype,
 	}
 }
 
@@ -487,6 +494,7 @@ func RestoreIntrinsics(roots []memory.Ref) (*Intrinsics, error) {
 		AggregateErrorPrototype:   roots[49],
 		AggregateErrorConstructor: roots[50],
 		SymbolAsyncIterator:       roots[51],
+		BigIntPrototype:           roots[52],
 	}, nil
 }
 
@@ -555,6 +563,7 @@ func (interpreter *Interpreter) Bootstrap(context *TaskContext) (*Intrinsics, er
 		&intrinsics.SymbolPrototype,
 		&intrinsics.DatePrototype,
 		&intrinsics.NumberPrototype,
+		&intrinsics.BigIntPrototype,
 		&intrinsics.RegExpPrototype,
 		&intrinsics.WeakMapPrototype,
 		&intrinsics.WeakSetPrototype,
@@ -564,7 +573,7 @@ func (interpreter *Interpreter) Bootstrap(context *TaskContext) (*Intrinsics, er
 			return nil, err
 		}
 	}
-	for _, target := range []memory.Ref{intrinsics.StringPrototype, intrinsics.IteratorPrototype, intrinsics.ErrorPrototype, intrinsics.MapPrototype, intrinsics.SetPrototype, intrinsics.PromisePrototype, intrinsics.SymbolPrototype, intrinsics.DatePrototype, intrinsics.NumberPrototype, intrinsics.RegExpPrototype, intrinsics.WeakMapPrototype, intrinsics.WeakSetPrototype} {
+	for _, target := range []memory.Ref{intrinsics.StringPrototype, intrinsics.IteratorPrototype, intrinsics.ErrorPrototype, intrinsics.MapPrototype, intrinsics.SetPrototype, intrinsics.PromisePrototype, intrinsics.SymbolPrototype, intrinsics.DatePrototype, intrinsics.NumberPrototype, intrinsics.BigIntPrototype, intrinsics.RegExpPrototype, intrinsics.WeakMapPrototype, intrinsics.WeakSetPrototype} {
 		if err := context.SetPrototype(target, memory.RefValue(intrinsics.ObjectPrototype)); err != nil {
 			return nil, err
 		}
@@ -848,6 +857,11 @@ func (interpreter *Interpreter) registerBuiltinCallbacks() error {
 		nativeReflectApply:                         builtinReflectApply,
 		nativeStringConcat:                         builtinStringConcat,
 		nativeBigIntConstructor:                    builtinBigIntConstructor,
+		nativeBigIntToString:                       builtinBigIntToString,
+		nativeBigIntValueOf:                        builtinBigIntValueOf,
+		nativeBigIntToLocaleString:                 builtinBigIntToLocaleString,
+		nativeBigIntAsIntN:                         builtinBigIntAsIntN,
+		nativeBigIntAsUintN:                        builtinBigIntAsUintN,
 		nativeArrayReduce:                          builtinArrayReduce,
 		nativeArraySome:                            builtinArraySome,
 		nativeArrayEvery:                           builtinArrayEvery,
@@ -1717,7 +1731,9 @@ func (execution *execution) objectGetPrototypeOf(target memory.Value) (memory.Va
 				return execution.globalConstructorPrototype(name)
 			}
 			return memory.RefValue(execution.context.intrinsics.ObjectPrototype), nil
-		case memory.HeapBigInt, memory.HeapHostObject:
+		case memory.HeapBigInt:
+			return memory.RefValue(execution.context.intrinsics.BigIntPrototype), nil
+		case memory.HeapHostObject:
 			return memory.RefValue(execution.context.intrinsics.ObjectPrototype), nil
 		default:
 			return memory.Value{}, fmt.Errorf("%w: Object.getPrototypeOf target", ErrOperandType)

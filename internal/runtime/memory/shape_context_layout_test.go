@@ -381,6 +381,81 @@ func TestScopedScratchRegionDoesNotBorrowSiblingRealmKeys(t *testing.T) {
 	}
 }
 
+func TestBranchingTransitionsKeepCapacityBounded(t *testing.T) {
+	t.Parallel()
+
+	store := NewStore(nil)
+	defer store.Close()
+	owner := lookupTestOwner(3005)
+	region := lookupTestRegion(t, store, owner)
+
+	const propCount = 40
+	obj, err := store.AllocObject(owner, region)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make([]Ref, propCount)
+	for i := 0; i < propCount; i++ {
+		k, err := store.AllocString(owner, region, fmt.Sprintf("p%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[i] = k
+		if err := store.SetProperty(owner, obj, k, NumberValue(float64(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < propCount; i++ {
+		if err := store.DefineProperty(owner, obj, keys[i], DataProperty(NumberValue(float64(i)), false, true, false)); err != nil {
+			t.Fatalf("freeze prop %d: %v", i, err)
+		}
+	}
+	store.mutex.Lock()
+	for id, shape := range store.shapes {
+		maxAllowed := len(shape.props) * 2
+		if maxAllowed < 8 {
+			maxAllowed = 8
+		}
+		if cap(shape.props) > maxAllowed {
+			store.mutex.Unlock()
+			t.Fatalf("shape %d len=%d cap=%d exceeds bounded cap %d", id, len(shape.props), cap(shape.props), maxAllowed)
+		}
+	}
+	store.mutex.Unlock()
+
+	for branch := 1; branch <= 35; branch++ {
+		ctx, err := store.AllocContext(owner, region, NullValue())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < branch; i++ {
+			name := fmt.Sprintf("c%d", i)
+			if i == branch-1 {
+				name = fmt.Sprintf("branch_%d", branch)
+			}
+			k, _ := store.AllocString(owner, region, name)
+			if err := store.DeclareBinding(owner, ctx, k, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	store.mutex.Lock()
+	for id, layout := range store.contextLayouts {
+		maxAllowed := len(layout.bindings) * 2
+		if maxAllowed < 8 {
+			maxAllowed = 8
+		}
+		if cap(layout.bindings) > maxAllowed {
+			store.mutex.Unlock()
+			t.Fatalf("contextLayout %d len=%d cap=%d exceeds bounded cap %d", id, len(layout.bindings), cap(layout.bindings), maxAllowed)
+		}
+	}
+	store.mutex.Unlock()
+	if err := store.CheckInvariants(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func BenchmarkProfileObjectArrayMemoryFootprint(b *testing.B) {
 	const count = 25000
 	for iteration := 0; iteration < b.N; iteration++ {

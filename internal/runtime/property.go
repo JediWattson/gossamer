@@ -221,6 +221,15 @@ func (execution *execution) getPropertyWithReceiver(base, key, receiver memory.V
 			return memory.Value{}, false, nil
 		}
 		return execution.getNamedProperty(receiver, context.intrinsics.SymbolPrototype, name)
+	case memory.HeapBigInt:
+		name, err := execution.propertyName(key)
+		if err != nil {
+			return memory.Value{}, false, err
+		}
+		if context.intrinsics == nil {
+			return memory.Value{}, false, nil
+		}
+		return execution.getNamedProperty(receiver, context.intrinsics.BigIntPrototype, name)
 	case memory.HeapError:
 		name, err := execution.propertyName(key)
 		if err != nil {
@@ -552,7 +561,7 @@ func (execution *execution) setPropertyValue(base, key, value memory.Value) erro
 			return context.SetRegExpLastIndex(ref, uint64(toUint32(index)))
 		}
 		return memory.ErrReadOnlyProperty
-	case memory.HeapString, memory.HeapSymbol:
+	case memory.HeapString, memory.HeapSymbol, memory.HeapBigInt:
 		return memory.ErrReadOnlyProperty
 	default:
 		return fmt.Errorf("%w: HeapKind(%d) has no properties", ErrOperandType, kind)
@@ -668,7 +677,7 @@ func (execution *execution) deletePropertyValue(base, key memory.Value) (bool, e
 			return uint64(index) >= view.Length, nil
 		}
 		return true, nil
-	case memory.HeapString, memory.HeapSymbol:
+	case memory.HeapString, memory.HeapSymbol, memory.HeapBigInt:
 		return false, nil
 	default:
 		return false, fmt.Errorf("%w: HeapKind(%d) has no properties", ErrOperandType, kind)

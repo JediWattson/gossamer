@@ -318,3 +318,68 @@ func TestStrandDataViewOverArrayBuffer(t *testing.T) {
 		if (!typeThrew) throw new Error("DataView non-ArrayBuffer did not throw TypeError");
 	`)
 }
+
+func TestStrandBigIntPrototypeClassStaticsAndTypedArrayMethods(t *testing.T) {
+	runStrandCompatScript(t, "bigint-class-typedarray", `
+		// BigInt.prototype methods and BigInt.asIntN / BigInt.asUintN
+		if ((255n).toString(2) !== "11111111") throw new Error("BigInt toString(2)");
+		if ((-255n).toString(16) !== "-ff") throw new Error("BigInt toString(16)");
+		if ((42n).valueOf() !== 42n) throw new Error("BigInt valueOf");
+		if ((123456n).toLocaleString() !== "123456") throw new Error("BigInt toLocaleString");
+		if (Object.prototype.toString.call(1n) !== "[object BigInt]") throw new Error("BigInt toStringTag");
+		if (Object.getPrototypeOf(1n) !== BigInt.prototype) throw new Error("BigInt prototype");
+		if (BigInt.asUintN(8, 257n) !== 1n || BigInt.asUintN(8, -1n) !== 255n) throw new Error("BigInt.asUintN");
+		if (BigInt.asIntN(8, 128n) !== -128n || BigInt.asIntN(8, 127n) !== 127n) throw new Error("BigInt.asIntN");
+		let badRadix = false;
+		try { (10n).toString(1); } catch (e) { badRadix = e instanceof RangeError; }
+		if (!badRadix) throw new Error("BigInt invalid radix must throw RangeError");
+
+		// Class inner binding + methods visible inside static field initializers
+		class Point {
+			static BASE = new Point(3, 4);
+			static ZERO = Point.origin();
+			constructor(x, y) {
+				this.x = x;
+				this.y = y;
+				Object.freeze(this);
+			}
+			static origin() { return new Point(0, 0); }
+			normSq() { return this.x * this.x + this.y * this.y; }
+		}
+		if (Point.BASE.normSq() !== 25 || Point.ZERO.x !== 0 || Point.ZERO.y !== 0) {
+			throw new Error("class static self-reference failed");
+		}
+		const Alias = class NamedInner {
+			static ONE = new NamedInner(7);
+			constructor(v) { this.v = v; }
+		};
+		if (Alias.ONE.v !== 7) throw new Error("named class expression static self-reference failed");
+
+		// TypedArray.prototype methods
+		const bytes = new Uint8Array([1, 2, 3, 4]);
+		const rev = bytes.reverse();
+		if (rev !== bytes || bytes.join(",") !== "4,3,2,1") throw new Error("Uint8Array.reverse/join");
+		if (bytes.at(-1) !== 1 || bytes.indexOf(3) !== 1 || bytes.lastIndexOf(2) !== 2 || !bytes.includes(4)) {
+			throw new Error("Uint8Array.at/indexOf/lastIndexOf/includes");
+		}
+		const doubled = bytes.map((x) => x * 2);
+		if (!(doubled instanceof Uint8Array) || doubled.join(",") !== "8,6,4,2") throw new Error("Uint8Array.map");
+		const evens = bytes.filter((x) => x % 2 === 0);
+		if (evens.join(",") !== "4,2") throw new Error("Uint8Array.filter");
+		if (!bytes.every((x) => x > 0) || !bytes.some((x) => x === 3)) throw new Error("Uint8Array.every/some");
+		if (bytes.find((x) => x < 3) !== 2 || bytes.findIndex((x) => x < 3) !== 2) throw new Error("Uint8Array.find");
+		if (bytes.reduce((a, b) => a + b, 0) !== 10 || bytes.reduceRight((a, b) => a * 10 + b, 0) !== 1234) {
+			throw new Error("Uint8Array.reduce/reduceRight");
+		}
+		bytes.sort();
+		if (bytes.join(",") !== "1,2,3,4") throw new Error("Uint8Array.sort");
+		bytes.copyWithin(0, 2);
+		if (bytes.join(",") !== "3,4,3,4") throw new Error("Uint8Array.copyWithin");
+
+		// Freezing a 35-property object must stay fast and bounded
+		const big = {};
+		for (let i = 0; i < 35; i++) big["k" + i] = i;
+		Object.freeze(big);
+		if (!Object.isFrozen(big) || big.k34 !== 34) throw new Error("Object.freeze 35-prop object");
+	`)
+}

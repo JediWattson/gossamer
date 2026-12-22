@@ -179,12 +179,9 @@ func (store *Store) transitionContextLayoutLocked(parentID uint32, name Ref, tex
 		bindings = parent.bindings[:last+1]
 		bindings[last] = desc
 	} else {
-		nextCap := cap(parent.bindings) * 2
+		nextCap := (last + 1) * 2
 		if nextCap < 8 {
 			nextCap = 8
-		}
-		if nextCap < last+1 {
-			nextCap = last + 1
 		}
 		bindings = make([]contextBindingDescriptor, last+1, nextCap)
 		copy(bindings, parent.bindings)

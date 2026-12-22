@@ -247,12 +247,9 @@ func (store *Store) transitionShapeLocked(parentID uint32, name Ref, key propert
 		props = parent.props[:last+1]
 		props[last] = prop
 	} else {
-		nextCap := cap(parent.props) * 2
+		nextCap := (last + 1) * 2
 		if nextCap < 8 {
 			nextCap = 8
-		}
-		if nextCap < last+1 {
-			nextCap = last + 1
 		}
 		props = make([]shapeProperty, last+1, nextCap)
 		copy(props, parent.props)
