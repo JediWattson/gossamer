@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/JediWattson/gossamer/internal/css"
+	"github.com/JediWattson/gossamer/internal/dom"
 )
 
 func TestComputedPropertyValueSerializesEverySupportedLonghand(t *testing.T) {
@@ -42,6 +43,7 @@ func TestComputedPropertyValueSerializesEverySupportedLonghand(t *testing.T) {
 		boxSizing:       BoxSizingBorderBox,
 		visibility:      VisibilityHidden,
 		pointerEvents:   PointerEventsNone,
+		cursor:          CursorPointer,
 		whiteSpace:      WhiteSpacePreWrap,
 		width:           Length{unit: LengthAuto},
 		height:          Length{value: 12, unit: LengthPX},
@@ -102,6 +104,7 @@ func TestComputedPropertyValueSerializesEverySupportedLonghand(t *testing.T) {
 		"box-sizing":           "border-box",
 		"color":                "rgb(18, 52, 86)",
 		"column-gap":           "7px",
+		"cursor":               "pointer",
 		"direction":            "rtl",
 		"display":              "block",
 		"flex-basis":           "25%",
@@ -319,5 +322,72 @@ func TestComputedPropertyRegistryIsSortedAndComplete(t *testing.T) {
 	}
 	if got := ComputedPropertyNames(ComputedStyle{}); !slices.Equal(got, computedPropertyNames[:]) {
 		t.Fatalf("zero-value property names = %q, want %q", got, computedPropertyNames)
+	}
+}
+
+func TestCursorPropertyParsingInheritanceAndUserAgentLinkDefault(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		source string
+		want   Cursor
+		ok     bool
+	}{
+		{source: "pointer", want: CursorPointer, ok: true},
+		{source: "NOT-ALLOWED", want: CursorNotAllowed, ok: true},
+		{source: "grab", want: CursorGrab, ok: true},
+		{source: "ew-resize", want: CursorEWResize, ok: true},
+		{source: `url("hand.cur") 4 4, pointer`, want: CursorPointer, ok: true},
+		{source: `url(a.png), url(b.png) 1 2, grabbing`, want: CursorGrabbing, ok: true},
+		{source: `url(a.png)`, ok: false},
+		{source: "not-a-cursor", ok: false},
+	} {
+		got, ok := parseCursor(tc.source)
+		if ok != tc.ok || (ok && got != tc.want) {
+			t.Errorf("parseCursor(%q) = (%v, %t), want (%v, %t)", tc.source, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	doc := dom.NewDocument()
+	html := dom.NewElement("html")
+	head := dom.NewElement("head")
+	styleEl := dom.NewElement("style")
+	styleEl.AppendChild(dom.NewText(`.row { cursor: pointer; } .override { cursor: default; }`))
+	head.AppendChild(styleEl)
+	body := dom.NewElement("body")
+	row := dom.NewElement("div", dom.Attribute{Name: "class", Value: "row"})
+	title := dom.NewElement("h4")
+	plain := dom.NewElement("span", dom.Attribute{Name: "class", Value: "override"})
+	row.AppendChild(title)
+	row.AppendChild(plain)
+	link := dom.NewElement("a", dom.Attribute{Name: "href", Value: "/p/1"})
+	linkChild := dom.NewElement("span")
+	link.AppendChild(linkChild)
+	body.AppendChild(row)
+	body.AppendChild(link)
+	html.AppendChild(head)
+	html.AppendChild(body)
+	doc.AppendChild(html)
+
+	snap := Compute(doc, Input{
+		Environment: Environment{Width: 800, Height: 600, InitialFontSize: 16},
+	})
+	for _, tc := range []struct {
+		name string
+		node *dom.Node
+		want string
+	}{
+		{name: "inherited h4", node: title, want: "pointer"},
+		{name: "explicit override", node: plain, want: "default"},
+		{name: "ua a[href]", node: link, want: "pointer"},
+		{name: "inherited a[href] child", node: linkChild, want: "pointer"},
+	} {
+		st, ok := snap.Lookup(tc.node)
+		if !ok {
+			t.Fatalf("missing style for %s", tc.name)
+		}
+		if got, _ := ComputedPropertyValue(st, "cursor"); got != tc.want {
+			t.Errorf("%s cursor = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

@@ -468,6 +468,23 @@ func (realm *Realm) selectionRange(context *browserruntime.TaskContext, this mem
 	if !this.IsRef() || this.Ref() != realm.bindings.selection {
 		return memory.Value{}, false, fmt.Errorf("%w: invalid Selection receiver", browserruntime.ErrOperandType)
 	}
+	if selectionHost, ok := realm.host.(browser.DocumentSelectionHost); ok {
+		if docSel, hasDocSel, err := selectionHost.DocumentSelection(); err == nil && hasDocSel {
+			if !realm.hasSyncedDocumentSelection || realm.lastSyncedDocumentSelection != docSel {
+				anchorVal, anchorErr := realm.wrappedNodeValue(context, docSel.AnchorNode)
+				focusVal, focusErr := realm.wrappedNodeValue(context, docSel.FocusNode)
+				if anchorErr == nil && focusErr == nil {
+					if rangeVal, rangeErr := realm.newRangeLocked(context, anchorVal, docSel.AnchorOffset, focusVal, docSel.FocusOffset); rangeErr == nil {
+						if setErr := setHiddenProperty(context, this.Ref(), selectionRangeProperty, rangeVal); setErr == nil {
+							realm.lastSyncedDocumentSelection = docSel
+							realm.hasSyncedDocumentSelection = true
+							return rangeVal, true, nil
+						}
+					}
+				}
+			}
+		}
+	}
 	value, found, err := hiddenProperty(context, this.Ref(), selectionRangeProperty)
 	if err != nil || !found {
 		return memory.Value{}, false, err
@@ -476,10 +493,31 @@ func (realm *Realm) selectionRange(context *browserruntime.TaskContext, this mem
 }
 
 func (realm *Realm) setSelectionRange(context *browserruntime.TaskContext, this memory.Value, value memory.Value) error {
-	if _, _, err := realm.selectionRange(context, this); err != nil {
+	if !this.IsRef() || this.Ref() != realm.bindings.selection {
+		return fmt.Errorf("%w: invalid Selection receiver", browserruntime.ErrOperandType)
+	}
+	if err := setHiddenProperty(context, this.Ref(), selectionRangeProperty, value); err != nil {
 		return err
 	}
-	return setHiddenProperty(context, this.Ref(), selectionRangeProperty, value)
+	if selectionHost, ok := realm.host.(browser.DocumentSelectionHost); ok {
+		if !value.IsRef() {
+			_ = selectionHost.ClearDocumentSelection()
+			realm.lastSyncedDocumentSelection = browser.DocumentSelection{}
+			realm.hasSyncedDocumentSelection = false
+		} else if state, err := realm.readRange(context, value); err == nil {
+			docSel := browser.DocumentSelection{
+				AnchorNode:   state.start,
+				AnchorOffset: state.startOffset,
+				FocusNode:    state.end,
+				FocusOffset:  state.endOffset,
+			}
+			if selectionHost.SetDocumentSelection(docSel) == nil {
+				realm.lastSyncedDocumentSelection = docSel
+				realm.hasSyncedDocumentSelection = true
+			}
+		}
+	}
+	return nil
 }
 
 func (realm *Realm) selectionState(context *browserruntime.TaskContext, this memory.Value) (nativeRangeState, bool, error) {
@@ -647,6 +685,37 @@ func (realm *Realm) selectionSelectAllChildren(context *browserruntime.TaskConte
 		return memory.Value{}, err
 	}
 	rangeValue, err := realm.newRangeLocked(context, node, 0, node, limit)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	return memory.UndefinedValue(), realm.setSelectionRange(context, this, rangeValue)
+}
+
+func (realm *Realm) selectionSetBaseAndExtent(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	anchorNode := argument(arguments, 0)
+	anchorOffset, err := integerArgument(arguments, 1)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	focusNode := argument(arguments, 2)
+	focusOffset, err := integerArgument(arguments, 3)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	anchorHandle, err := realm.unwrapNode(context, anchorNode)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	focusHandle, err := realm.unwrapNode(context, focusNode)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	startVal, startOff := anchorNode, anchorOffset
+	endVal, endOff := focusNode, focusOffset
+	if anchorHandle == focusHandle && endOff < startOff {
+		startOff, endOff = endOff, startOff
+	}
+	rangeValue, err := realm.newRangeLocked(context, startVal, startOff, endVal, endOff)
 	if err != nil {
 		return memory.Value{}, err
 	}

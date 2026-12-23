@@ -433,6 +433,61 @@ func TestRasterizeSidewaysTextBudgetFailsBeforeAllocation(t *testing.T) {
 	}
 }
 
+func TestRasterizeBoxShadowPillBorderAndScaledImageCacheParity(t *testing.T) {
+	t.Parallel()
+
+	src := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 4), G: uint8(y * 4), B: 180, A: uint8(120 + (x+y)%136)})
+		}
+	}
+	pillRadii := CornerRadii{
+		TopLeft: CornerRadius{X: 20, Y: 20}, TopRight: CornerRadius{X: 20, Y: 20},
+		BottomRight: CornerRadius{X: 20, Y: 20}, BottomLeft: CornerRadius{X: 20, Y: 20},
+	}
+	frame := &Frame{
+		Viewport:      Viewport{Width: 240, Height: 120},
+		paintArtifact: newPaintArtifactID(),
+		DisplayList: DisplayList{
+			Viewport: Viewport{Width: 240, Height: 120},
+			Commands: []Command{
+				{Kind: FillRectCommand, Rect: Rect{Width: 240, Height: 120}, Color: color.NRGBA{R: 12, G: 16, B: 24, A: 255}},
+				{
+					Kind: DrawBoxShadowCommand, Rect: Rect{X: 20, Y: 20, Width: 200, Height: 40},
+					Radii: pillRadii, Color: color.NRGBA{R: 0, G: 0, B: 0, A: 180},
+					ShadowBlur: 12, ShadowSpread: 2, ShadowOffsetY: 3,
+				},
+				{
+					Kind: DrawRoundedBorderCommand, Rect: Rect{X: 20, Y: 20, Width: 200, Height: 40},
+					Radii:        pillRadii,
+					BorderWidths: Edges{Top: 2, Right: 2, Bottom: 2, Left: 2},
+					BorderStyles: [4]borderStyle{borderStyleSolid, borderStyleSolid, borderStyleSolid, borderStyleSolid},
+					BorderColors: [4]color.NRGBA{{R: 255, G: 90, B: 140, A: 255}, {R: 255, G: 90, B: 140, A: 255}, {R: 255, G: 90, B: 140, A: 255}, {R: 255, G: 90, B: 140, A: 255}},
+				},
+				{Kind: DrawImageCommand, Rect: Rect{X: 30, Y: 28, Width: 24, Height: 24}, Image: src, Opacity: 1},
+			},
+		},
+	}
+
+	uncached, err := RasterizeAtScale(frame, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr := NewFrameRasterizer()
+	defer fr.Close()
+	first, err := fr.RasterizeAtScale(frame, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := fr.RasterizeAtScale(frame, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRGBAEqual(t, first, uncached)
+	assertRGBAEqual(t, second, uncached)
+}
+
 func TestRasterizeUprightTextStacksUnrotatedUnitsWithinPhysicalBounds(t *testing.T) {
 	t.Parallel()
 

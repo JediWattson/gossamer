@@ -6,8 +6,8 @@ import (
 )
 
 func TestPropertyDefinitionsAreCanonicalAndComplete(t *testing.T) {
-	if len(propertyDefinitions) != 124 {
-		t.Fatalf("property definition count = %d, want 124", len(propertyDefinitions))
+	if len(propertyDefinitions) != 125 {
+		t.Fatalf("property definition count = %d, want 125", len(propertyDefinitions))
 	}
 	if !slices.IsSorted(computedPropertyNames) {
 		t.Fatalf("computed property names are not sorted: %q", computedPropertyNames)
@@ -116,6 +116,8 @@ func registryTestValue(definition propertyDefinition) string {
 		return "bottom"
 	case propertyContent:
 		return `"prefix" attr(data-label)`
+	case propertyCursor:
+		return "pointer"
 	case propertyDirection:
 		return "rtl"
 	case propertyDisplay:

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/JediWattson/gossamer/internal/browser"
 	htmlparser "github.com/JediWattson/gossamer/internal/html"
@@ -148,4 +149,103 @@ globalThis.__heldSelection = undefined;
 	if err := browserRuntime.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestStrandContentEditablePropertiesHTMLBRElementAndSelectionSync(t *testing.T) {
+	t.Parallel()
+	engine := nativeengine.New(nativeengine.Config{})
+	defer func() {
+		if err := engine.Close(); err != nil {
+			t.Errorf("Close engine: %v", err)
+		}
+	}()
+	browserRuntime, err := browser.NewWithEngine(engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := browserRuntime.Close(); err != nil {
+			t.Errorf("Close runtime: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	page, err := browserRuntime.LoadPage(ctx, "https://gossamer.test/contenteditable", staticParityDocumentLoader{
+		document: `<!doctype html><html><body><div id="ed" contenteditable><span id="child">hello</span><span id="atom" contenteditable="false">:wave:</span><br id="tail"></div></body></html>`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(name, source string) {
+		t.Helper()
+		if _, err := page.QueueScript(browser.ScriptSource{
+			URL: "https://gossamer.test/" + name + ".js", Source: source,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for page.Realm.Tasks.Len() != 0 {
+			if err := page.Realm.RunOne(ctx); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+	}
+	run("contenteditable-checks", `
+		const ed = document.getElementById("ed");
+		const child = document.getElementById("child");
+		const atom = document.getElementById("atom");
+		const tail = document.getElementById("tail");
+		if (!(tail instanceof HTMLBRElement)) {
+			throw new Error("br is not instanceof HTMLBRElement");
+		}
+		if (ed.contentEditable !== "true" || !ed.isContentEditable) {
+			throw new Error("ed contentEditable mismatch: " + ed.contentEditable + "/" + ed.isContentEditable);
+		}
+		if (child.contentEditable !== "inherit" || !child.isContentEditable) {
+			throw new Error("child contentEditable inheritance mismatch");
+		}
+		if (atom.contentEditable !== "false" || atom.isContentEditable) {
+			throw new Error("atom contentEditable=false mismatch");
+		}
+		ed.focus();
+		if (document.activeElement !== ed) {
+			throw new Error("ed.focus() did not set activeElement");
+		}
+		const sel = window.getSelection();
+		sel.setBaseAndExtent(child.firstChild, 1, child.firstChild, 4);
+		if (sel.toString() !== "ell") {
+			throw new Error("setBaseAndExtent toString = " + sel.toString());
+		}
+		sel.setBaseAndExtent(child.firstChild, 5, child.firstChild, 5);
+		if (!sel.isCollapsed || sel.anchorOffset !== 5) {
+			throw new Error("setBaseAndExtent collapsed mismatch");
+		}
+	`)
+	edID, ok := page.Document().ElementByID("ed")
+	if !ok {
+		t.Fatal("missing #ed")
+	}
+	edHandle := browser.NodeHandle{Document: page.DocumentGeneration(), Node: edID}
+	if _, err := page.QueueInputEvent(browser.InputEvent{
+		Type:      browser.InputBeforeInput,
+		Target:    edHandle,
+		Data:      "!",
+		InputType: "insertText",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for page.Realm.Tasks.Len() != 0 {
+		if err := page.Realm.RunOne(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("after-native-insert", `(() => {
+		const c = document.getElementById("child");
+		const s = window.getSelection();
+		if (c.textContent !== "hello!") {
+			throw new Error("expected 'hello!', got " + JSON.stringify(c.textContent));
+		}
+		if (s.anchorNode !== c.firstChild || s.anchorOffset !== 6) {
+			throw new Error("selection did not sync after native edit: offset=" + s.anchorOffset);
+		}
+	})()`)
 }

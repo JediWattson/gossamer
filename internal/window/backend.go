@@ -102,6 +102,13 @@ const (
 	CursorText
 	CursorResizeHorizontal
 	CursorResizeVertical
+	CursorGrab
+	CursorGrabbing
+	CursorNotAllowed
+	CursorCrosshair
+	CursorCopy
+	CursorAlias
+	CursorContextMenu
 )
 
 // CursorBackend is an optional native capability. Cursor selection remains a

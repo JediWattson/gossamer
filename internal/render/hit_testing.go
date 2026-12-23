@@ -38,7 +38,7 @@ func HitTestVisual(frame *Frame, x, y float64, transforms map[*dom.Node]VisualTr
 }
 
 func hitTestVisualBox(box *Box, x, y float64, transforms map[*dom.Node]VisualTransform, viewport Viewport) *dom.Node {
-	if box == nil {
+	if box == nil || dom.IsInert(box.Node) {
 		return nil
 	}
 	boxTransform := transforms[box.Node]
@@ -114,7 +114,7 @@ func hitTestVisualBox(box *Box, x, y float64, transforms map[*dom.Node]VisualTra
 func hitTestVisualFragment(fragment InlineFragment, x, y float64, transforms map[*dom.Node]VisualTransform) *dom.Node {
 	switch fragment.Kind {
 	case ImageFragmentKind:
-		if fragment.Image.pointerEventsNone {
+		if fragment.Image.pointerEventsNone || dom.IsInert(fragment.Image.Node) {
 			return nil
 		}
 		transform := transforms[fragment.Image.Node]
@@ -122,7 +122,7 @@ func hitTestVisualFragment(fragment InlineFragment, x, y float64, transforms map
 			return fragment.Image.Node
 		}
 	case TextFragmentKind:
-		if fragment.Text.pointerEventsNone {
+		if fragment.Text.pointerEventsNone || dom.IsInert(fragment.Text.Node) {
 			return nil
 		}
 		transform := transforms[fragment.Text.Node]
@@ -141,7 +141,7 @@ func translatedRect(rectangle Rect, transform VisualTransform) Rect {
 }
 
 func hitTestBox(box *Box, x, y float64, viewport Viewport) *dom.Node {
-	if box == nil {
+	if box == nil || dom.IsInert(box.Node) {
 		return nil
 	}
 	if box.hasStyle && hasUsedTransform(box.style) {
@@ -210,7 +210,9 @@ func hitTestBox(box *Box, x, y float64, viewport Viewport) *dom.Node {
 }
 
 func boxCanHitSelf(box *Box) bool {
-	return !box.hitTransparent && (!box.hasStyle || box.style.PointerEvents() != pointerEventsNone)
+	return !box.hitTransparent &&
+		!dom.IsInert(box.Node) &&
+		(!box.hasStyle || (box.style.Visibility() == visibilityVisible && box.style.PointerEvents() != pointerEventsNone))
 }
 
 func inverseTransformPoint(transform AffineTransform, x, y float64) (float64, float64, bool) {
@@ -227,14 +229,14 @@ func inverseTransformPoint(transform AffineTransform, x, y float64) (float64, fl
 func hitTestFragment(fragment InlineFragment, x, y float64) *dom.Node {
 	switch fragment.Kind {
 	case ImageFragmentKind:
-		if fragment.Image.pointerEventsNone {
+		if fragment.Image.pointerEventsNone || dom.IsInert(fragment.Image.Node) {
 			return nil
 		}
 		if containsPoint(fragment.Image.Bounds, x, y) {
 			return fragment.Image.Node
 		}
 	case TextFragmentKind:
-		if fragment.Text.pointerEventsNone {
+		if fragment.Text.pointerEventsNone || dom.IsInert(fragment.Text.Node) {
 			return nil
 		}
 		bounds := textFragmentBounds(fragment.Text)

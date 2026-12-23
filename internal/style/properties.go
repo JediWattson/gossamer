@@ -44,6 +44,7 @@ const (
 	propertyCaptionSide
 	propertyColor
 	propertyContent
+	propertyCursor
 	propertyDirection
 	propertyDisplay
 	propertyEmptyCells
@@ -208,6 +209,7 @@ var propertyDefinitions = [...]propertyDefinition{
 	{name: "color", kind: propertyColor, inherited: true, invalidation: propertyInvalidatesPaint},
 	{name: "column-gap", kind: propertyGap, edge: propertyRight, invalidation: propertyInvalidatesLayout},
 	{name: "content", kind: propertyContent, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
+	{name: "cursor", kind: propertyCursor, inherited: true, invalidation: propertyInvalidatesPaint},
 	{name: "direction", kind: propertyDirection, inherited: true, computeEarly: true, excludedFromAll: true, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "display", kind: propertyDisplay, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
 	{name: "empty-cells", kind: propertyEmptyCells, inherited: true, invalidation: propertyInvalidatesLayout | propertyInvalidatesPaint},
@@ -571,6 +573,8 @@ func (definition propertyDefinition) copy(destination *computedStyle, source com
 		destination.color = source.color
 	case propertyContent:
 		destination.content = source.content
+	case propertyCursor:
+		destination.cursor = source.cursor
 	case propertyDirection:
 		destination.direction = source.direction
 	case propertyWritingMode:
@@ -770,6 +774,9 @@ func (definition propertyDefinition) valid(source string, viewport Viewport) boo
 		return ok
 	case propertyContent:
 		_, ok := parseContentValue(source)
+		return ok
+	case propertyCursor:
+		_, ok := parseCursor(source)
 		return ok
 	case propertyDirection:
 		keyword, ok := singleCSSKeyword(source)
@@ -1050,6 +1057,10 @@ func (definition propertyDefinition) apply(style *computedStyle, source string, 
 	case propertyContent:
 		if parsed, ok := parseContentValue(source); ok {
 			style.content = parsed
+		}
+	case propertyCursor:
+		if parsed, ok := parseCursor(source); ok {
+			style.cursor = parsed
 		}
 	case propertyDirection:
 		keyword, _ := singleCSSKeyword(source)
@@ -1535,6 +1546,8 @@ func (definition propertyDefinition) serialize(computed ComputedStyle) string {
 		return serializeComputedColor(computed.color)
 	case propertyContent:
 		return serializeContentValue(computed.content)
+	case propertyCursor:
+		return serializeCursor(computed.cursor)
 	case propertyDirection:
 		if computed.direction == DirectionRTL {
 			return "rtl"
@@ -2388,6 +2401,220 @@ func validOverflowKeyword(keyword string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func parseCursorKeyword(keyword string) (Cursor, bool) {
+	switch keyword {
+	case "auto":
+		return CursorAuto, true
+	case "default":
+		return CursorDefault, true
+	case "none":
+		return CursorNone, true
+	case "context-menu":
+		return CursorContextMenu, true
+	case "help":
+		return CursorHelp, true
+	case "pointer":
+		return CursorPointer, true
+	case "progress":
+		return CursorProgress, true
+	case "wait":
+		return CursorWait, true
+	case "cell":
+		return CursorCell, true
+	case "crosshair":
+		return CursorCrosshair, true
+	case "text":
+		return CursorText, true
+	case "vertical-text":
+		return CursorVerticalText, true
+	case "alias":
+		return CursorAlias, true
+	case "copy":
+		return CursorCopy, true
+	case "move":
+		return CursorMove, true
+	case "no-drop":
+		return CursorNoDrop, true
+	case "not-allowed":
+		return CursorNotAllowed, true
+	case "grab":
+		return CursorGrab, true
+	case "grabbing":
+		return CursorGrabbing, true
+	case "e-resize":
+		return CursorEResize, true
+	case "n-resize":
+		return CursorNResize, true
+	case "ne-resize":
+		return CursorNEResize, true
+	case "nw-resize":
+		return CursorNWResize, true
+	case "s-resize":
+		return CursorSResize, true
+	case "se-resize":
+		return CursorSEResize, true
+	case "sw-resize":
+		return CursorSWResize, true
+	case "w-resize":
+		return CursorWResize, true
+	case "ew-resize":
+		return CursorEWResize, true
+	case "ns-resize":
+		return CursorNSResize, true
+	case "nesw-resize":
+		return CursorNESWResize, true
+	case "nwse-resize":
+		return CursorNWSEResize, true
+	case "col-resize":
+		return CursorColResize, true
+	case "row-resize":
+		return CursorRowResize, true
+	case "all-scroll":
+		return CursorAllScroll, true
+	case "zoom-in":
+		return CursorZoomIn, true
+	case "zoom-out":
+		return CursorZoomOut, true
+	default:
+		return CursorAuto, false
+	}
+}
+
+func parseCursor(source string) (Cursor, bool) {
+	if keyword, ok := singleCSSKeyword(source); ok {
+		return parseCursorKeyword(keyword)
+	}
+	value, ok := parsePropertyValue(source)
+	if !ok || len(value.terms) == 0 {
+		return CursorAuto, false
+	}
+	groups, ok := splitComponentGroups(value.terms, 16)
+	if !ok || len(groups) < 2 {
+		return CursorAuto, false
+	}
+	// CSS UI: [ [ <url> | <url-set> ] [ <x> <y> ]? , ]* <keyword>
+	for _, entry := range groups[:len(groups)-1] {
+		if !validCursorURLGroup(entry) {
+			return CursorAuto, false
+		}
+	}
+	last := groups[len(groups)-1]
+	if len(last) != 1 {
+		return CursorAuto, false
+	}
+	keyword, ok := componentKeyword(last[0])
+	if !ok {
+		return CursorAuto, false
+	}
+	return parseCursorKeyword(keyword)
+}
+
+func validCursorURLGroup(terms []css.ComponentValue) bool {
+	if len(terms) != 1 && len(terms) != 3 {
+		return false
+	}
+	first := terms[0]
+	isURL := false
+	if token, ok := componentToken(first); ok && token.Kind == css.TokenURL {
+		isURL = token.Value != ""
+	} else if first.Kind == css.ComponentFunction && lowerASCIIValue(first.Token.Value) == "url" {
+		values := effectNonWhitespaceComponents(first.Values)
+		if len(values) == 1 {
+			if token, ok := componentToken(values[0]); ok && (token.Kind == css.TokenString || token.Kind == css.TokenURL) && token.Value != "" {
+				isURL = true
+			}
+		}
+	}
+	if !isURL {
+		return false
+	}
+	if len(terms) == 3 {
+		x, okX := componentToken(terms[1])
+		y, okY := componentToken(terms[2])
+		if !okX || !okY || x.Kind != css.TokenNumber || y.Kind != css.TokenNumber || !isFinite(x.Number) || !isFinite(y.Number) {
+			return false
+		}
+	}
+	return true
+}
+
+func serializeCursor(cursor Cursor) string {
+	switch cursor {
+	case CursorDefault:
+		return "default"
+	case CursorNone:
+		return "none"
+	case CursorContextMenu:
+		return "context-menu"
+	case CursorHelp:
+		return "help"
+	case CursorPointer:
+		return "pointer"
+	case CursorProgress:
+		return "progress"
+	case CursorWait:
+		return "wait"
+	case CursorCell:
+		return "cell"
+	case CursorCrosshair:
+		return "crosshair"
+	case CursorText:
+		return "text"
+	case CursorVerticalText:
+		return "vertical-text"
+	case CursorAlias:
+		return "alias"
+	case CursorCopy:
+		return "copy"
+	case CursorMove:
+		return "move"
+	case CursorNoDrop:
+		return "no-drop"
+	case CursorNotAllowed:
+		return "not-allowed"
+	case CursorGrab:
+		return "grab"
+	case CursorGrabbing:
+		return "grabbing"
+	case CursorEResize:
+		return "e-resize"
+	case CursorNResize:
+		return "n-resize"
+	case CursorNEResize:
+		return "ne-resize"
+	case CursorNWResize:
+		return "nw-resize"
+	case CursorSResize:
+		return "s-resize"
+	case CursorSEResize:
+		return "se-resize"
+	case CursorSWResize:
+		return "sw-resize"
+	case CursorWResize:
+		return "w-resize"
+	case CursorEWResize:
+		return "ew-resize"
+	case CursorNSResize:
+		return "ns-resize"
+	case CursorNESWResize:
+		return "nesw-resize"
+	case CursorNWSEResize:
+		return "nwse-resize"
+	case CursorColResize:
+		return "col-resize"
+	case CursorRowResize:
+		return "row-resize"
+	case CursorAllScroll:
+		return "all-scroll"
+	case CursorZoomIn:
+		return "zoom-in"
+	case CursorZoomOut:
+		return "zoom-out"
+	default:
+		return "auto"
 	}
 }
 

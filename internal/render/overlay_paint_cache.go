@@ -3,16 +3,23 @@ package render
 import (
 	"image"
 	"math"
+	"reflect"
 	"sync"
 	"sync/atomic"
 )
 
-const maxEffectLayerCacheBytes = 8 * 1024 * 1024
+const (
+	maxEffectLayerCacheBytes = 8 * 1024 * 1024
+	maxScaledImageCacheBytes = 32 * 1024 * 1024
+	maxBoxShadowCacheBytes   = 16 * 1024 * 1024
+)
 
 type rasterOverlayPaintCache struct {
 	artifact PaintArtifactID
 	coverage roundedCoverageCache
 	layers   effectLayerCache
+	images   scaledImageCache
+	shadows  boxShadowMaskCache
 }
 
 func (cache *rasterOverlayPaintCache) prepare(artifact PaintArtifactID) {
@@ -25,8 +32,198 @@ func (cache *rasterOverlayPaintCache) prepare(artifact PaintArtifactID) {
 
 func (cache *rasterOverlayPaintCache) clear() {
 	cache.artifact = 0
-	cache.coverage.clear()
 	cache.layers.clear()
+}
+
+func (cache *rasterOverlayPaintCache) clearAll() {
+	cache.clear()
+	cache.coverage.clear()
+	cache.images.clear()
+	cache.shadows.clear()
+}
+
+type boxShadowCacheKey struct {
+	shapeRel   [4]uint64
+	radii      [8]uint64
+	localW     int
+	localH     int
+	blurRadius int
+	inset      bool
+	spread     uint64
+	offsetX    uint64
+	offsetY    uint64
+}
+
+type boxShadowCacheEntry struct {
+	pix      []uint8
+	width    int
+	height   int
+	lastUsed atomic.Uint64
+}
+
+type boxShadowMaskCache struct {
+	mutex   sync.RWMutex
+	entries map[boxShadowCacheKey]*boxShadowCacheEntry
+	bytes   int
+	clock   atomic.Uint64
+}
+
+func (cache *boxShadowMaskCache) get(key boxShadowCacheKey) (*boxShadowCacheEntry, bool) {
+	if cache == nil {
+		return nil, false
+	}
+	cache.mutex.RLock()
+	entry, ok := cache.entries[key]
+	cache.mutex.RUnlock()
+	if !ok || entry == nil {
+		return nil, false
+	}
+	entry.lastUsed.Store(cache.clock.Add(1))
+	return entry, true
+}
+
+func (cache *boxShadowMaskCache) put(key boxShadowCacheKey, pix []uint8, width, height int) {
+	if cache == nil || len(pix) == 0 {
+		return
+	}
+	entryBytes := len(pix)
+	if entryBytes > maxBoxShadowCacheBytes/2 {
+		return
+	}
+	copied := make([]uint8, len(pix))
+	copy(copied, pix)
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
+	if cache.entries == nil {
+		cache.entries = make(map[boxShadowCacheKey]*boxShadowCacheEntry)
+	}
+	if prev, exists := cache.entries[key]; exists {
+		cache.bytes -= len(prev.pix)
+		delete(cache.entries, key)
+	}
+	for cache.bytes+entryBytes > maxBoxShadowCacheBytes && len(cache.entries) > 0 {
+		var oldestKey boxShadowCacheKey
+		var oldestClock uint64
+		first := true
+		for k, v := range cache.entries {
+			u := v.lastUsed.Load()
+			if first || u < oldestClock {
+				oldestKey = k
+				oldestClock = u
+				first = false
+			}
+		}
+		cache.bytes -= len(cache.entries[oldestKey].pix)
+		delete(cache.entries, oldestKey)
+	}
+	entry := &boxShadowCacheEntry{pix: copied, width: width, height: height}
+	entry.lastUsed.Store(cache.clock.Add(1))
+	cache.entries[key] = entry
+	cache.bytes += entryBytes
+}
+
+func (cache *boxShadowMaskCache) clear() {
+	if cache == nil {
+		return
+	}
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
+	clear(cache.entries)
+	cache.bytes = 0
+}
+
+type scaledImageCacheKey struct {
+	source    any
+	srcBounds image.Rectangle
+	dstW      int
+	dstH      int
+}
+
+type scaledImageCacheEntry struct {
+	samples  *image.RGBA64
+	bytes    int
+	lastUsed atomic.Uint64
+}
+
+type scaledImageCache struct {
+	mutex   sync.RWMutex
+	entries map[scaledImageCacheKey]*scaledImageCacheEntry
+	bytes   int
+	clock   atomic.Uint64
+}
+
+func makeScaledImageKey(source image.Image, srcBounds image.Rectangle, dstW, dstH int) (scaledImageCacheKey, bool) {
+	if source == nil || dstW <= 0 || dstH <= 0 {
+		return scaledImageCacheKey{}, false
+	}
+	t := reflect.TypeOf(source)
+	if t == nil || !t.Comparable() {
+		return scaledImageCacheKey{}, false
+	}
+	// Do not cache mutable *image.RGBA / *image.NRGBA scratch subimages unless
+	// their Pix slice is non-empty; decoded resource images are immutable pointers.
+	return scaledImageCacheKey{
+		source:    source,
+		srcBounds: srcBounds,
+		dstW:      dstW,
+		dstH:      dstH,
+	}, true
+}
+
+func (cache *scaledImageCache) get(key scaledImageCacheKey) (*image.RGBA64, bool) {
+	cache.mutex.RLock()
+	entry, ok := cache.entries[key]
+	cache.mutex.RUnlock()
+	if !ok || entry == nil || entry.samples == nil {
+		return nil, false
+	}
+	entry.lastUsed.Store(cache.clock.Add(1))
+	return entry.samples, true
+}
+
+func (cache *scaledImageCache) put(key scaledImageCacheKey, samples *image.RGBA64) {
+	if samples == nil {
+		return
+	}
+	entryBytes := samples.Bounds().Dx() * samples.Bounds().Dy() * 8
+	if entryBytes <= 0 || entryBytes > maxScaledImageCacheBytes/2 {
+		return
+	}
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
+	if cache.entries == nil {
+		cache.entries = make(map[scaledImageCacheKey]*scaledImageCacheEntry)
+	}
+	if prev, exists := cache.entries[key]; exists {
+		cache.bytes -= prev.bytes
+		delete(cache.entries, key)
+	}
+	for cache.bytes+entryBytes > maxScaledImageCacheBytes && len(cache.entries) > 0 {
+		var oldestKey scaledImageCacheKey
+		var oldestClock uint64
+		first := true
+		for k, v := range cache.entries {
+			u := v.lastUsed.Load()
+			if first || u < oldestClock {
+				oldestKey = k
+				oldestClock = u
+				first = false
+			}
+		}
+		cache.bytes -= cache.entries[oldestKey].bytes
+		delete(cache.entries, oldestKey)
+	}
+	entry := &scaledImageCacheEntry{samples: samples, bytes: entryBytes}
+	entry.lastUsed.Store(cache.clock.Add(1))
+	cache.entries[key] = entry
+	cache.bytes += entryBytes
+}
+
+func (cache *scaledImageCache) clear() {
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
+	clear(cache.entries)
+	cache.bytes = 0
 }
 
 type effectLayerCacheKey struct {

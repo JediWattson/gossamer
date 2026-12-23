@@ -69,6 +69,7 @@ func (realm *Realm) newDOMInterfaces(context *browserruntime.TaskContext, bindin
 		{"HTMLOptionElement", &bindings.htmlOptionElementPrototype},
 		{"HTMLButtonElement", &bindings.htmlButtonElementPrototype},
 		{"HTMLDivElement", &bindings.htmlDivElementPrototype},
+		{"HTMLBRElement", &bindings.htmlBRElementPrototype},
 		{"HTMLTemplateElement", &bindings.templatePrototype},
 		{"HTMLIFrameElement", &bindings.htmlIFrameElementPrototype},
 		{"HTMLHeadElement", &bindings.htmlHeadElementPrototype},
@@ -164,6 +165,8 @@ func (bindings *browserBindings) prototypeForNode(metadata browser.NodeMetadata)
 			return bindings.htmlButtonElementPrototype, nil
 		case "div":
 			return bindings.htmlDivElementPrototype, nil
+		case "br":
+			return bindings.htmlBRElementPrototype, nil
 		case "template":
 			return bindings.templatePrototype, nil
 		case "iframe":

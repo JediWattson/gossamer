@@ -165,7 +165,14 @@ func (page *Page) dispatchInput(context *browserruntime.TaskContext, event Input
 		if !result.DefaultPrevented {
 			editErr = host.ReplaceFormSelection(event.Target, event.Data, event.InputType)
 			if errors.Is(editErr, dom.ErrWrongNodeKind) {
-				editErr = nil
+				editErr = host.ReplaceContentEditableSelection(event.Target, event.Data, event.InputType)
+				if errors.Is(editErr, dom.ErrWrongNodeKind) {
+					editErr = nil
+				} else if editErr == nil {
+					inputEvent := event
+					inputEvent.Type = InputInput
+					_, inputErr = script.DispatchEvent(host, inputEvent)
+				}
 			} else if editErr == nil {
 				inputEvent := event
 				inputEvent.Type = InputInput
@@ -179,8 +186,15 @@ func (page *Page) dispatchInput(context *browserruntime.TaskContext, event Input
 	result, dispatchErr := script.DispatchEvent(host, event)
 	if result.DefaultPrevented && rollback != nil {
 		defaultErr = errors.Join(defaultErr, rollback())
-	} else if !result.DefaultPrevented && event.Type == InputClick {
-		defaultErr = errors.Join(defaultErr, host.commitCheckableUserValidity(event.Target), host.focus(event.Target, false))
+	} else if !result.DefaultPrevented {
+		switch event.Type {
+		case InputPointerDown:
+			defaultErr = errors.Join(defaultErr, host.focusContentEditableAt(event.Target, event.X, event.Y))
+		case InputClick:
+			defaultErr = errors.Join(defaultErr, host.commitCheckableUserValidity(event.Target), host.focus(event.Target, false), host.focusContentEditableAt(event.Target, event.X, event.Y))
+		case InputKeyDown:
+			defaultErr = errors.Join(defaultErr, host.handleCaretNavigationKey(event))
+		}
 	}
 	clearPressed()
 	microtaskErr := script.DrainMicrotasks(host)
@@ -896,7 +910,18 @@ func (host *taskHost) GetAttribute(handle NodeHandle, name string) (string, bool
 
 func (host *taskHost) SetAttribute(handle NodeHandle, name, value string) error {
 	return host.mutateNodes(handle, NodeHandle{}, NodeHandle{}, func() error {
-		return host.page.document.SetAttribute(handle.Node, name, value)
+		if err := host.page.document.SetAttribute(handle.Node, name, value); err != nil {
+			return err
+		}
+		if strings.EqualFold(name, "inert") && host.page.activeElement != dom.InvalidNodeID {
+			if activeNode, ok := host.page.document.Resolve(host.page.activeElement); ok && dom.IsInert(activeNode) {
+				host.page.activeElement = dom.InvalidNodeID
+				host.page.focusVisible = false
+				host.page.invalidateStyleLocked()
+				host.styleChanged = true
+			}
+		}
+		return nil
 	})
 }
 
@@ -1436,6 +1461,161 @@ func (host *taskHost) ReplaceFormSelection(handle NodeHandle, data, inputType st
 	})
 }
 
+func (host *taskHost) ReplaceContentEditableSelection(handle NodeHandle, data, inputType string) error {
+	return host.mutateNodes(handle, NodeHandle{}, NodeHandle{}, func() error {
+		_, err := host.page.document.ReplaceContentEditableSelection(handle.Node, data, inputType)
+		return err
+	})
+}
+
+func (host *taskHost) DocumentSelection() (DocumentSelection, bool, error) {
+	host.page.mutex.RLock()
+	defer host.page.mutex.RUnlock()
+	if host.page.closed {
+		return DocumentSelection{}, false, ErrPageClosed
+	}
+	if host.page.documentGeneration != host.generation {
+		return DocumentSelection{}, false, ErrStaleNodeHandle
+	}
+	sel, ok := host.page.document.Selection()
+	if !ok {
+		return DocumentSelection{}, false, nil
+	}
+	return DocumentSelection{
+		AnchorNode:   NodeHandle{Document: host.generation, Node: sel.AnchorNode},
+		AnchorOffset: sel.AnchorOffset,
+		FocusNode:    NodeHandle{Document: host.generation, Node: sel.FocusNode},
+		FocusOffset:  sel.FocusOffset,
+	}, true, nil
+}
+
+func (host *taskHost) SetDocumentSelection(sel DocumentSelection) error {
+	host.page.mutex.Lock()
+	defer host.page.mutex.Unlock()
+	if err := host.validateHandleLocked(sel.AnchorNode); err != nil {
+		return err
+	}
+	if err := host.validateHandleLocked(sel.FocusNode); err != nil {
+		return err
+	}
+	host.page.document.SetSelection(dom.DocumentSelection{
+		AnchorNode:   sel.AnchorNode.Node,
+		AnchorOffset: sel.AnchorOffset,
+		FocusNode:    sel.FocusNode.Node,
+		FocusOffset:  sel.FocusOffset,
+	})
+	return nil
+}
+
+func (host *taskHost) ClearDocumentSelection() error {
+	host.page.mutex.Lock()
+	defer host.page.mutex.Unlock()
+	if host.page.closed {
+		return ErrPageClosed
+	}
+	if host.page.documentGeneration != host.generation {
+		return ErrStaleNodeHandle
+	}
+	host.page.document.ClearSelection()
+	return nil
+}
+
+func (host *taskHost) focusContentEditableAt(handle NodeHandle, x, y float64) error {
+	host.page.mutex.Lock()
+	defer host.page.mutex.Unlock()
+	if err := host.validateHandleLocked(handle); err != nil {
+		return nil
+	}
+	node, ok := host.page.document.Resolve(handle.Node)
+	if !ok || dom.IsInert(node) {
+		return nil
+	}
+	editableHost := dom.ContentEditableHost(node)
+	if editableHost == nil {
+		return nil
+	}
+	hostID, ok := host.page.document.ID(editableHost)
+	if !ok {
+		return nil
+	}
+	snapshot, err := host.page.document.Snapshot(hostID)
+	if err != nil || !snapshot.Connected {
+		return nil
+	}
+	if host.page.activeElement != hostID || host.page.focusVisible {
+		host.page.activeElement = hostID
+		host.page.focusVisible = false
+		host.page.invalidateStyleLocked()
+		host.styleChanged = true
+	}
+	if !host.page.placeCaretAtPointLocked(editableHost, x, y) {
+		host.page.document.CollapseSelectionToEnd(hostID)
+	}
+	return nil
+}
+
+func (host *taskHost) handleCaretNavigationKey(event InputEvent) error {
+	if event.CtrlKey || event.MetaKey || event.AltKey {
+		return nil
+	}
+	var dir string
+	switch event.Key {
+	case "ArrowLeft":
+		dir = "left"
+	case "ArrowRight":
+		dir = "right"
+	case "Home":
+		dir = "home"
+	case "End":
+		dir = "end"
+	default:
+		return nil
+	}
+	host.page.mutex.Lock()
+	defer host.page.mutex.Unlock()
+	if err := host.validateHandleLocked(event.Target); err != nil {
+		return nil
+	}
+	node, ok := host.page.document.Resolve(event.Target.Node)
+	if !ok {
+		return nil
+	}
+	if editableHost := dom.ContentEditableHost(node); editableHost != nil {
+		if hostID, ok := host.page.document.ID(editableHost); ok {
+			host.page.document.MoveContentEditableCaret(hostID, dir)
+		}
+		return nil
+	}
+	if value, err := host.page.document.FormValue(event.Target.Node); err == nil {
+		start, end, _, selErr := host.page.document.FormSelection(event.Target.Node)
+		if selErr != nil {
+			return nil
+		}
+		length := len(utf16Encode(value))
+		next := end
+		switch dir {
+		case "left":
+			if start != end {
+				next = min(start, end)
+			} else if next > 0 {
+				next--
+			}
+		case "right":
+			if start != end {
+				next = max(start, end)
+			} else if next < length {
+				next++
+			}
+		case "home":
+			next = 0
+		case "end":
+			next = length
+		}
+		_ = host.page.document.SetFormSelection(event.Target.Node, next, next, "none")
+	}
+	return nil
+}
+
 func (host *taskHost) FormChecked(handle NodeHandle) (bool, error) {
 	host.page.mutex.RLock()
 	defer host.page.mutex.RUnlock()
@@ -1650,6 +1830,18 @@ func (host *taskHost) focus(handle NodeHandle, visible bool) error {
 		return fmt.Errorf("%w: focus target is not an element", dom.ErrWrongNodeKind)
 	}
 	node, _ := host.page.document.Resolve(handle.Node)
+	if dom.IsInert(node) {
+		return nil
+	}
+	if host.page.computedStyle.snapshot != nil &&
+		host.page.computedStyle.document == host.page.documentGeneration &&
+		host.page.computedStyle.documentVersion == host.page.document.Version() {
+		if style, ok := host.page.computedStyle.snapshot.LookupID(handle.Node); ok &&
+			(style.Display() == computed.DisplayNone || style.Visibility() != computed.VisibilityVisible) {
+			return nil
+		}
+	}
+	targetID := handle.Node
 	focusable := false
 	switch node.Data {
 	case "input", "select", "textarea", "button":
@@ -1659,11 +1851,28 @@ func (host *taskHost) focus(handle NodeHandle, visible bool) error {
 	default:
 		_, focusable, _ = host.page.document.GetAttribute(handle.Node, "tabindex")
 	}
-	if snapshot.Connected && focusable && (host.page.activeElement != handle.Node || host.page.focusVisible != visible) {
-		host.page.activeElement = handle.Node
+	isEditable := false
+	if !focusable && dom.IsContentEditable(node) {
+		if editableHost := dom.ContentEditableHost(node); editableHost != nil {
+			if hostID, ok := host.page.document.ID(editableHost); ok {
+				targetID = hostID
+				focusable = true
+				isEditable = true
+			}
+		}
+	} else if dom.IsContentEditable(node) {
+		isEditable = true
+	}
+	if snapshot.Connected && focusable && (host.page.activeElement != targetID || host.page.focusVisible != visible) {
+		host.page.activeElement = targetID
 		host.page.focusVisible = visible
 		host.page.invalidateStyleLocked()
 		host.styleChanged = true
+	}
+	if snapshot.Connected && isEditable {
+		if _, hasSel := host.page.document.Selection(); !hasSel {
+			host.page.document.CollapseSelectionToEnd(targetID)
+		}
 	}
 	return nil
 }

@@ -37,9 +37,14 @@ const (
 )
 
 type eventTargetID struct {
-	Window   bool
-	Document browser.DocumentGeneration
-	Node     dom.NodeID
+	Window         bool
+	VisualViewport bool
+	Document       browser.DocumentGeneration
+	Node           dom.NodeID
+}
+
+func (target eventTargetID) isHostObject() bool {
+	return target.Window || target.VisualViewport
 }
 
 func nodeEventTarget(handle browser.NodeHandle) eventTargetID {
@@ -48,6 +53,10 @@ func nodeEventTarget(handle browser.NodeHandle) eventTargetID {
 
 func windowEventTarget(document browser.DocumentGeneration) eventTargetID {
 	return eventTargetID{Window: true, Document: document}
+}
+
+func visualViewportEventTarget(document browser.DocumentGeneration) eventTargetID {
+	return eventTargetID{VisualViewport: true, Document: document}
 }
 
 func (target eventTargetID) nodeHandle() browser.NodeHandle {
@@ -430,7 +439,7 @@ func (realm *Realm) eventTargetAdd(context *browserruntime.TaskContext, this mem
 		_, _ = context.MapDelete(realm.bindings.callbackCache, memory.NumberValue(float64(handle)))
 		return memory.Value{}, err
 	}
-	if !target.Window && realm.listenerTargets[target] == 0 {
+	if !target.isHostObject() && realm.listenerTargets[target] == 0 {
 		lifetime, ok := realm.host.(browser.NodeEventListenerLifetimeHost)
 		if !ok {
 			_, _ = context.MapDelete(realm.bindings.callbackCache, memory.NumberValue(float64(handle)))
@@ -587,6 +596,17 @@ func (realm *Realm) dispatchEventLocked(context *browserruntime.TaskContext, inp
 	prevented, err := realm.dispatchEventObjectLocked(
 		context, target, event, input.Type.String(), inputEventBubbles(input.Type), inputEventCancelable(input.Type),
 	)
+	if input.Type == browser.InputResize && realm.bindings != nil && realm.bindings.visualViewport != (memory.Ref{}) {
+		vvEvent, vvErr := realm.newInputEvent(context, input)
+		if vvErr != nil {
+			err = errors.Join(err, vvErr)
+		} else {
+			_, dispatchVVErr := realm.dispatchEventObjectLocked(
+				context, visualViewportEventTarget(input.Target.Document), vvEvent, input.Type.String(), false, false,
+			)
+			err = errors.Join(err, dispatchVVErr)
+		}
+	}
 	return browser.EventDispatchResult{DefaultPrevented: prevented}, err
 }
 
@@ -634,7 +654,7 @@ func (realm *Realm) dispatchEventObjectLocked(
 	cancelable bool,
 ) (bool, error) {
 	var path []eventTargetID
-	if target.Window {
+	if target.isHostObject() {
 		path = []eventTargetID{target}
 	} else {
 		var err error
@@ -839,7 +859,7 @@ func (realm *Realm) removeEventListenerLocked(context *browserruntime.TaskContex
 	count := realm.listenerTargets[key.Target]
 	if count <= 1 {
 		delete(realm.listenerTargets, key.Target)
-		if !key.Target.Window {
+		if !key.Target.isHostObject() {
 			lifetime, ok := realm.host.(browser.NodeEventListenerLifetimeHost)
 			if !ok {
 				return fmt.Errorf("nativeengine: browser host does not expose event listener lifetimes")
@@ -873,7 +893,7 @@ func (realm *Realm) callbackLocked(context *browserruntime.TaskContext, handle b
 }
 
 func (realm *Realm) eventTarget(context *browserruntime.TaskContext, value memory.Value) (eventTargetID, error) {
-	if value.IsRef() && realm.bindings != nil && value.Ref() == realm.bindings.window {
+	if value.IsRef() && realm.bindings != nil && (value.Ref() == realm.bindings.window || value.Ref() == realm.bindings.visualViewport) {
 		documentHost, ok := realm.host.(browser.DOMDocumentHost)
 		if !ok {
 			return eventTargetID{}, fmt.Errorf("nativeengine: browser host does not expose document metadata")
@@ -881,6 +901,9 @@ func (realm *Realm) eventTarget(context *browserruntime.TaskContext, value memor
 		metadata, err := documentHost.DocumentMetadata()
 		if err != nil {
 			return eventTargetID{}, err
+		}
+		if value.Ref() == realm.bindings.visualViewport {
+			return visualViewportEventTarget(metadata.Root.Document), nil
 		}
 		return windowEventTarget(metadata.Root.Document), nil
 	}
@@ -894,6 +917,9 @@ func (realm *Realm) eventTarget(context *browserruntime.TaskContext, value memor
 func (realm *Realm) eventTargetValue(context *browserruntime.TaskContext, target eventTargetID) (memory.Value, error) {
 	if target.Window {
 		return memory.RefValue(realm.bindings.window), nil
+	}
+	if target.VisualViewport {
+		return memory.RefValue(realm.bindings.visualViewport), nil
 	}
 	return realm.wrappedNodeValue(context, target.nodeHandle())
 }

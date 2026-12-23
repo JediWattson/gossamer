@@ -102,6 +102,8 @@ type Realm struct {
 	intervalDelays               map[browser.TimerID]time.Duration
 	animationCallbacks           map[browser.AnimationFrameID]browser.ValueHandle
 	mutationObservers            map[uint64]*mutationObserverState
+	lastSyncedDocumentSelection  browser.DocumentSelection
+	hasSyncedDocumentSelection   bool
 	nextMutationObserver         uint64
 	resizeObservers              map[uint64]*resizeObserverState
 	nextResizeObserver           uint64

@@ -306,7 +306,10 @@ func (rasterizer *FrameRasterizer) replayDamageRegionsLocked(displayList Display
 func (rasterizer *FrameRasterizer) replayDamageRegionsRangeLocked(displayList DisplayList, scale float64, viewport Viewport, target *image.RGBA, damage []image.Rectangle, groupBounds map[int]image.Rectangle, paintStart, paintEnd int) error {
 	paint := func(fonts *fontBook, rectangle image.Rectangle) error {
 		draw.Draw(target, rectangle, image.Transparent, image.Point{}, draw.Src)
-		_, err := rasterizeAtScaleIntoRangeWithGroups(displayList, fonts, scale, viewport, target, rectangle, groupBounds, paintStart, paintEnd)
+		_, err := rasterizeAtScaleIntoRangeWithGroupsCapture(
+			displayList, fonts, scale, viewport, target, rectangle, groupBounds,
+			paintStart, paintEnd, -1, nil, &rasterizer.overlayPaint, len(displayList.Commands),
+		)
 		return err
 	}
 	if len(damage) < 2 || runtime.GOMAXPROCS(0) < 2 {
@@ -595,7 +598,11 @@ func (rasterizer *FrameRasterizer) rasterizeFullFrameLocked(frame *Frame, scale 
 	start, ok := retainedOverlayStart(frame.DisplayList.Commands, rasterizer.scrollOverlay, rasterizer.scrollBaseStart)
 	if !ok {
 		rasterizer.clearRetainedUnderlayLocked()
-		return rasterizeAtScale(frame.DisplayList, rasterizer.fonts, scale, viewport)
+		bounds := image.Rect(0, 0, viewport.Width, viewport.Height)
+		return rasterizeAtScaleIntoRangeWithGroupsCapture(
+			frame.DisplayList, rasterizer.fonts, scale, viewport, nil, bounds, nil,
+			0, len(frame.DisplayList.Commands), -1, nil, &rasterizer.overlayPaint, len(frame.DisplayList.Commands),
+		)
 	}
 	canvas, underlay, err := rasterizeAtScaleWithUnderlayCapture(
 		frame.DisplayList, rasterizer.fonts, scale, viewport, start, &rasterizer.overlayPaint,
@@ -721,7 +728,8 @@ func planScrollDamage(previous *image.RGBA, oldFrame, newFrame *Frame, scale flo
 	}
 	for index, motion := range motions {
 		if motion.delta == candidate && motion.stationaryRounded ||
-			motion.roundedGroup && motion.delta != candidate && roundedClipGroupContainsDelta(motions, index, candidate) {
+			motion.roundedGroup && motion.delta != candidate &&
+				roundedClipGroupTouchesMovingCorners(oldFrame.DisplayList.Commands, motions, index, candidate, scale) {
 			return scrollDamagePlan{}, RasterFallbackUnsafeGroup
 		}
 		if !motion.painted {
@@ -764,6 +772,50 @@ func planScrollDamage(previous *image.RGBA, oldFrame, newFrame *Frame, scale flo
 			sources = appendDamageSource(sources, "independent_fill_rect_rounded_boundary", repair)
 			continue
 		}
+		if motion.delta != candidate &&
+			oldFrame.DisplayList.Commands[index].Kind == DrawBoxShadowCommand &&
+			!oldFrame.DisplayList.Commands[index].ShadowInset {
+			oldCmd := oldFrame.DisplayList.Commands[index]
+			newCmd := newFrame.DisplayList.Commands[index]
+			rOld := scaleRect(oldCmd.Rect, scale)
+			rNew := scaleRect(newCmd.Rect, scale)
+			innerOld := image.Rect(int(math.Ceil(rOld.X)), int(math.Ceil(rOld.Y)), int(math.Floor(rOld.X+rOld.Width)), int(math.Floor(rOld.Y+rOld.Height)))
+			innerNew := image.Rect(int(math.Ceil(rNew.X)), int(math.Ceil(rNew.Y)), int(math.Floor(rNew.X+rNew.Width)), int(math.Floor(rNew.Y+rNew.Height)))
+			if !innerOld.Empty() && innerOld == innerNew && rectangleContains(innerOld, clip) {
+				var repair []image.Rectangle
+				for _, c := range scaledRoundedCornerBoxes(oldCmd.Rect, oldCmd.Radii, scale) {
+					if c.Empty() {
+						continue
+					}
+					repair = appendNonEmptyRectangle(repair, c.Intersect(clip))
+					repair = appendNonEmptyRectangle(repair, c.Add(candidate).Intersect(clip))
+				}
+				damage = append(damage, repair...)
+				sources = appendDamageSource(sources, "independent_draw_box_shadow_corners", repair)
+				continue
+			}
+			hollow := outerBoxShadowHollowInterior(oldCmd, scale)
+			newHollow := outerBoxShadowHollowInterior(newCmd, scale)
+			if !hollow.Empty() && hollow == newHollow {
+				assumed := motion.oldBounds.Add(candidate)
+				var repair []image.Rectangle
+				for _, b := range []image.Rectangle{
+					expandDamageRect(motion.oldBounds, textDamagePadding),
+					expandDamageRect(motion.newBounds, textDamagePadding),
+				} {
+					for _, ring := range subtractRectangle(b, hollow) {
+						repair = appendNonEmptyRectangle(repair, ring.Intersect(clip))
+					}
+				}
+				shiftedHollow := hollow.Add(candidate)
+				for _, ring := range subtractRectangle(expandDamageRect(assumed, textDamagePadding), shiftedHollow) {
+					repair = appendNonEmptyRectangle(repair, ring.Intersect(clip))
+				}
+				damage = append(damage, repair...)
+				sources = appendDamageSource(sources, "independent_draw_box_shadow_ring", repair)
+				continue
+			}
+		}
 		assumed := motion.oldBounds.Add(candidate)
 		repair := []image.Rectangle{
 			expandDamageRect(motion.oldBounds, textDamagePadding).Intersect(clip),
@@ -784,6 +836,9 @@ func planScrollDamage(previous *image.RGBA, oldFrame, newFrame *Frame, scale flo
 
 	rawDamage := append([]image.Rectangle(nil), damage...)
 	damage = mergeDamageRectangles(damage, deviceBounds)
+	if len(damage) > maxRasterDamageRects {
+		damage = coalesceDamageRectanglesToLimit(damage, deviceBounds, maxRasterDamageRects)
+	}
 	if len(damage) == 0 {
 		return scrollDamagePlan{}, RasterFallbackNoScroll
 	}
@@ -844,7 +899,7 @@ func compareProjectedCommand(oldCommand, newCommand Command, scale float64, view
 	if difference := commandPayloadDifference(oldCommand, newCommand); difference != "" {
 		return motion, RasterFallbackReason("payload_" + commandKindName(oldCommand.Kind) + "_" + difference)
 	}
-	if oldCommand.Kind == BeginTransformCommand {
+	if oldCommand.Kind == BeginTransformCommand && (!isIdentityTransform(oldCommand.Transform) || !isIdentityTransform(newCommand.Transform)) {
 		motion.transformBegin = true
 		motion.oldTransform = oldCommand.Transform
 		motion.newTransform = newCommand.Transform
@@ -896,7 +951,10 @@ func compareProjectedCommand(oldCommand, newCommand Command, scale float64, view
 			return motion, RasterFallbackClipMotion
 		}
 		if delta != (image.Point{}) && clipDelta == (image.Point{}) {
-			motion.stationaryRounded = true
+			motion.stationaryClips = append(motion.stationaryClips, scaledRasterRect(oldClip.Rect, scale).Intersect(viewport))
+			if commandTouchesRoundedClipCorners(oldCommand, newCommand, oldClip, scale, delta, viewport) {
+				motion.stationaryRounded = true
+			}
 		}
 	}
 
@@ -933,6 +991,7 @@ func compareProjectedCommand(oldCommand, newCommand Command, scale float64, view
 func qualifyUniformFillMotions(commands []Command, motions []projectedCommandMotion) {
 	opacityDepth, transformDepth := 0, 0
 	var opacityStack []bool
+	var transformStack []bool
 	var clipStack []projectedCommandMotion
 	for index, command := range commands {
 		switch command.Kind {
@@ -945,12 +1004,36 @@ func qualifyUniformFillMotions(commands []Command, motions []projectedCommandMot
 				}
 			}
 		case EndTransformCommand:
-			if transformDepth > 0 {
-				transformDepth--
+			if last := len(transformStack) - 1; last >= 0 {
+				active := transformStack[last]
+				transformStack = transformStack[:last]
+				if active && transformDepth > 0 {
+					transformDepth--
+				}
 			}
 		case EndClipCommand:
 			if last := len(clipStack) - 1; last >= 0 {
 				clipStack = clipStack[:last]
+			}
+		}
+		if motions[index].painted && len(clipStack) > 0 {
+			hasStationaryGroup := false
+			stationaryClip := image.Rectangle{}
+			for _, group := range clipStack {
+				motions[index].oldBounds = motions[index].oldBounds.Intersect(group.oldBounds)
+				motions[index].newBounds = motions[index].newBounds.Intersect(group.newBounds)
+				if motions[index].delta != (image.Point{}) && group.delta == (image.Point{}) && group.oldBounds.Min == group.newBounds.Min {
+					u := group.oldBounds.Union(group.newBounds)
+					if !hasStationaryGroup {
+						stationaryClip = u
+						hasStationaryGroup = true
+					} else {
+						stationaryClip = stationaryClip.Intersect(u)
+					}
+				}
+			}
+			if hasStationaryGroup {
+				motions[index].stationaryClips = append(motions[index].stationaryClips, stationaryClip)
 			}
 		}
 		if motions[index].uniformFill || motions[index].roundedFill {
@@ -987,7 +1070,11 @@ func qualifyUniformFillMotions(commands []Command, motions []projectedCommandMot
 				opacityDepth++
 			}
 		case BeginTransformCommand:
-			transformDepth++
+			active := !isIdentityTransform(command.Transform)
+			transformStack = append(transformStack, active)
+			if active {
+				transformDepth++
+			}
 		case BeginClipCommand:
 			clipStack = append(clipStack, motions[index])
 		}
@@ -1113,6 +1200,7 @@ type rasterSplitState struct {
 	opacityDepth     int
 	transformDepth   int
 	roundedClipDepth int
+	transformStack   []bool
 	clipStack        []bool
 }
 
@@ -1129,10 +1217,17 @@ func (state *rasterSplitState) advance(command Command) {
 			state.opacityDepth--
 		}
 	case BeginTransformCommand:
-		state.transformDepth++
+		active := !isIdentityTransform(command.Transform)
+		state.transformStack = append(state.transformStack, active)
+		if active {
+			state.transformDepth++
+		}
 	case EndTransformCommand:
-		if state.transformDepth > 0 {
-			state.transformDepth--
+		if last := len(state.transformStack) - 1; last >= 0 {
+			if state.transformStack[last] && state.transformDepth > 0 {
+				state.transformDepth--
+			}
+			state.transformStack = state.transformStack[:last]
 		}
 	case BeginClipCommand:
 		rounded := !command.Radii.empty()
@@ -1190,20 +1285,93 @@ func outerScrollClip(motions []projectedCommandMotion, candidate image.Point, de
 	return image.Rectangle{}, false
 }
 
-func roundedClipGroupContainsDelta(motions []projectedCommandMotion, begin int, delta image.Point) bool {
+func isIdentityTransform(t AffineTransform) bool {
+	return t.A == 1 && t.B == 0 && t.C == 0 && t.D == 1 && t.E == 0 && t.F == 0
+}
+
+func outerBoxShadowHollowInterior(cmd Command, scale float64) image.Rectangle {
+	r := scaleRect(cmd.Rect, scale)
+	rad := scaleCornerRadii(cmd.Radii, scale)
+	leftInset := math.Max(rad.TopLeft.X, rad.BottomLeft.X)
+	rightInset := math.Max(rad.TopRight.X, rad.BottomRight.X)
+	topInset := math.Max(rad.TopLeft.Y, rad.TopRight.Y)
+	botInset := math.Max(rad.BottomLeft.Y, rad.BottomRight.Y)
+	x0 := int(math.Ceil(r.X + leftInset))
+	x1 := int(math.Floor(r.X + r.Width - rightInset))
+	y0 := int(math.Ceil(r.Y + topInset))
+	y1 := int(math.Floor(r.Y + r.Height - botInset))
+	if x1 <= x0 || y1 <= y0 {
+		return image.Rectangle{}
+	}
+	return image.Rect(x0, y0, x1, y1)
+}
+
+func scaledRoundedCornerBoxes(rect Rect, radii CornerRadii, scale float64) [4]image.Rectangle {
+	r := scaleRect(rect, scale)
+	rad := scaleCornerRadii(radii, scale)
+	var out [4]image.Rectangle
+	if rad.TopLeft.X > 0 && rad.TopLeft.Y > 0 {
+		out[0] = image.Rect(int(math.Floor(r.X))-1, int(math.Floor(r.Y))-1, int(math.Ceil(r.X+rad.TopLeft.X))+1, int(math.Ceil(r.Y+rad.TopLeft.Y))+1)
+	}
+	if rad.TopRight.X > 0 && rad.TopRight.Y > 0 {
+		out[1] = image.Rect(int(math.Floor(r.X+r.Width-rad.TopRight.X))-1, int(math.Floor(r.Y))-1, int(math.Ceil(r.X+r.Width))+1, int(math.Ceil(r.Y+rad.TopRight.Y))+1)
+	}
+	if rad.BottomRight.X > 0 && rad.BottomRight.Y > 0 {
+		out[2] = image.Rect(int(math.Floor(r.X+r.Width-rad.BottomRight.X))-1, int(math.Floor(r.Y+r.Height-rad.BottomRight.Y))-1, int(math.Ceil(r.X+r.Width))+1, int(math.Ceil(r.Y+r.Height))+1)
+	}
+	if rad.BottomLeft.X > 0 && rad.BottomLeft.Y > 0 {
+		out[3] = image.Rect(int(math.Floor(r.X))-1, int(math.Floor(r.Y+r.Height-rad.BottomLeft.Y))-1, int(math.Ceil(r.X+rad.BottomLeft.X))+1, int(math.Ceil(r.Y+r.Height))+1)
+	}
+	return out
+}
+
+func boundsTouchAnyCorner(oldB, newB image.Rectangle, delta image.Point, corners [4]image.Rectangle) bool {
+	shifted := oldB.Add(delta)
+	unshifted := newB.Sub(delta)
+	for _, c := range corners {
+		if c.Empty() {
+			continue
+		}
+		if oldB.Overlaps(c) || shifted.Overlaps(c) || newB.Overlaps(c) || unshifted.Overlaps(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func commandTouchesRoundedClipCorners(oldCmd, newCmd Command, clip RoundedClip, scale float64, delta image.Point, viewport image.Rectangle) bool {
+	if !commandPaintsPixels(oldCmd.Kind) {
+		return false
+	}
+	corners := scaledRoundedCornerBoxes(clip.Rect, clip.Radii, scale)
+	oldB := scaledCommandBounds(oldCmd, scale, viewport)
+	newB := scaledCommandBounds(newCmd, scale, viewport)
+	return boundsTouchAnyCorner(oldB, newB, delta, corners)
+}
+
+func roundedClipGroupTouchesMovingCorners(commands []Command, motions []projectedCommandMotion, begin int, delta image.Point, scale float64) bool {
+	corners := scaledRoundedCornerBoxes(commands[begin].Rect, commands[begin].Radii, scale)
 	depth := 0
+	hasMoving := false
+	touchesCorner := false
 	for index := begin + 1; index < len(motions); index++ {
 		switch motions[index].kind {
 		case BeginClipCommand:
 			depth++
 		case EndClipCommand:
 			if depth == 0 {
-				return false
+				return hasMoving && touchesCorner
 			}
 			depth--
 		default:
-			if motions[index].painted && motions[index].delta == delta {
-				return true
+			if !motions[index].painted {
+				continue
+			}
+			if motions[index].delta == delta {
+				hasMoving = true
+			}
+			if !touchesCorner && boundsTouchAnyCorner(motions[index].oldBounds, motions[index].newBounds, delta, corners) {
+				touchesCorner = true
 			}
 		}
 	}
@@ -1695,6 +1863,33 @@ func mergeDamageRectangles(rectangles []image.Rectangle, bounds image.Rectangle)
 			index = 0
 		}
 		result = append(result, rectangle)
+	}
+	return result
+}
+
+func coalesceDamageRectanglesToLimit(rectangles []image.Rectangle, bounds image.Rectangle, limit int) []image.Rectangle {
+	// Guard against pathological O(N^3) loops if hundreds of rects exist.
+	if len(rectangles) > 64 {
+		return rectangles
+	}
+	result := append([]image.Rectangle(nil), rectangles...)
+	for len(result) > limit {
+		bestI, bestJ := 0, 1
+		bestWaste := int(^uint(0) >> 1)
+		for i := 0; i < len(result); i++ {
+			areaI := rectangleArea(result[i])
+			for j := i + 1; j < len(result); j++ {
+				u := result[i].Union(result[j])
+				waste := rectangleArea(u) - areaI - rectangleArea(result[j])
+				if waste < bestWaste {
+					bestWaste = waste
+					bestI, bestJ = i, j
+				}
+			}
+		}
+		result[bestI] = result[bestI].Union(result[bestJ])
+		result = append(result[:bestJ], result[bestJ+1:]...)
+		result = mergeDamageRectangles(result, bounds)
 	}
 	return result
 }

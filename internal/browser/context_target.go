@@ -37,7 +37,7 @@ func (page *Page) ContextTarget(handle NodeHandle) (ContextTarget, error) {
 	}
 	result := ContextTarget{Handle: handle, Tag: strings.ToLower(node.Data)}
 	result.Text, _ = document.TextContent(handle.Node)
-	result.Editable = result.Tag == "textarea" || result.Tag == "input"
+	result.Editable = result.Tag == "textarea" || result.Tag == "input" || dom.IsContentEditable(node)
 	if source, found, _ := document.GetAttribute(handle.Node, "src"); found {
 		result.ImageURL = resolveContextURL(location, source)
 	}

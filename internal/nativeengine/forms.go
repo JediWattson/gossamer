@@ -3,6 +3,7 @@ package nativeengine
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/JediWattson/gossamer/internal/browser"
 	"github.com/JediWattson/gossamer/internal/dom"
@@ -496,6 +497,82 @@ func (realm *Realm) documentActiveElement(context *browserruntime.TaskContext, t
 		return memory.NullValue(), err
 	}
 	return realm.wrappedNodeValue(context, handle)
+}
+
+func (realm *Realm) elementContentEditableGet(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	handle, _, err := realm.formOperands(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	value, found, err := realm.host.GetAttribute(handle, "contenteditable")
+	if err != nil {
+		return memory.Value{}, err
+	}
+	if !found {
+		return newString(context, "inherit")
+	}
+	switch strings.ToLower(value) {
+	case "", "true":
+		return newString(context, "true")
+	case "false":
+		return newString(context, "false")
+	case "plaintext-only":
+		return newString(context, "plaintext-only")
+	default:
+		return newString(context, "inherit")
+	}
+}
+
+func (realm *Realm) elementContentEditableSet(context *browserruntime.TaskContext, this memory.Value, arguments []memory.Value) (memory.Value, error) {
+	handle, _, err := realm.formOperands(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	raw, err := stringArgument(context, arguments, 0)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	switch strings.ToLower(raw) {
+	case "", "true":
+		return memory.UndefinedValue(), realm.host.SetAttribute(handle, "contenteditable", "true")
+	case "false":
+		return memory.UndefinedValue(), realm.host.SetAttribute(handle, "contenteditable", "false")
+	case "plaintext-only":
+		return memory.UndefinedValue(), realm.host.SetAttribute(handle, "contenteditable", "plaintext-only")
+	case "inherit":
+		return memory.UndefinedValue(), realm.host.RemoveAttribute(handle, "contenteditable")
+	default:
+		exception, createErr := realm.newDOMExceptionValue(context, "SyntaxError", "Invalid contentEditable value")
+		if createErr != nil {
+			return memory.Value{}, createErr
+		}
+		return memory.Value{}, browserruntime.Throw(exception)
+	}
+}
+
+func (realm *Realm) elementIsContentEditableGet(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {
+	handle, host, err := realm.formOperands(context, this)
+	if err != nil {
+		return memory.Value{}, err
+	}
+	current := handle
+	for {
+		value, found, attrErr := realm.host.GetAttribute(current, "contenteditable")
+		if attrErr == nil && found {
+			switch strings.ToLower(value) {
+			case "", "true", "plaintext-only":
+				return memory.BoolValue(true), nil
+			case "false":
+				return memory.BoolValue(false), nil
+			}
+		}
+		parent, hasParent, parentErr := host.RelatedNode(current, browser.RelationParentElement)
+		if parentErr != nil || !hasParent {
+			break
+		}
+		current = parent
+	}
+	return memory.BoolValue(false), nil
 }
 
 func (realm *Realm) documentScrollingElement(context *browserruntime.TaskContext, this memory.Value, _ []memory.Value) (memory.Value, error) {

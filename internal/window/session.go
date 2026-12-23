@@ -98,6 +98,7 @@ func runSession(
 
 	var presented *render.Frame
 	var presentedShellRevision uint64
+	var presentedCaret caretOverlaySignature
 	var accessibilityRevision uint64
 	var accessibilityFrame *render.Frame
 	compositor := newSessionCompositor(nil)
@@ -123,7 +124,24 @@ func runSession(
 	}
 	lastWindowTitle := config.Title
 	lastCursor := CursorDefault
+	var lastPointerEvent Event
+	hasPointerEvent := false
 	state := inputState{}
+	syncCursor := func(page *browser.Page, event Event) error {
+		cursor := pageCursorAt(page, event.X, event.Y)
+		if shell != nil {
+			cursor = shell.cursorAt(page, event)
+		}
+		if cursor != lastCursor {
+			if cursorBackend, ok := backend.(CursorBackend); ok {
+				if err := cursorBackend.SetCursor(cursor); err != nil {
+					return fmt.Errorf("window: update cursor: %w", err)
+				}
+			}
+			lastCursor = cursor
+		}
+		return nil
+	}
 
 	// Present the already-rendered initial Page before running any queued page
 	// work. In particular, a production navigation can no longer keep the
@@ -242,17 +260,36 @@ func runSession(
 		}
 		compositor.prune(pages)
 		yieldedActiveFrame := false
+		framePaced := false
+		if paced, ok := backend.(FramePacedBackend); ok && paced.FramePacedPresentation() {
+			framePaced = true
+		}
 		for _, currentPage := range pages {
 			var afterTask func() error
 			if currentPage == startupPage {
 				afterTask = func() error { return startup.observeNavigation(currentPage.Navigation()) }
 			}
 			var stopAfterScrollRevision *uint64
+			var shouldYieldFrame func() bool
 			if currentPage == activePage {
 				revision := currentPage.ScrollPresentationRevision()
 				stopAfterScrollRevision = &revision
+				if framePaced {
+					pumpStarted := time.Now()
+					lastPresented := presented
+					shouldYieldFrame = func() bool {
+						cur := currentPage.Frame()
+						if cur == nil || cur == lastPresented {
+							return false
+						}
+						if currentPage == startupPage && lastPresented == startupFrame && currentPage.Navigation().State == browser.NavigationComplete {
+							return true
+						}
+						return time.Since(pumpStarted) >= 16*time.Millisecond
+					}
+				}
 			}
-			_, yieldedFrame, err := pumpPageTasksObservedUntilScrollPresentation(ctx, currentPage, afterTask, stopAfterScrollRevision)
+			_, yieldedFrame, err := pumpPageTasksObservedUntilPresentation(ctx, currentPage, afterTask, stopAfterScrollRevision, shouldYieldFrame)
 			if err != nil {
 				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 					return nil
@@ -299,7 +336,8 @@ func runSession(
 		if frameObserver != nil {
 			tasksDuration = time.Since(tasksStarted)
 		}
-		shellChanged := shell != nil && shell.revision != presentedShellRevision
+		caretSignature := currentCaretSignature(activePage, activeState)
+		shellChanged := shell != nil && (shell.revision != presentedShellRevision || caretSignature != presentedCaret)
 		presentedDuringIteration := false
 		if frame != nil && (frame != presented || shellChanged) {
 			pageChanged := frame != presented
@@ -374,8 +412,14 @@ func runSession(
 			presented = frame
 			if shell != nil {
 				presentedShellRevision = shell.revision
+				presentedCaret = caretSignature
 			}
 			presentedDuringIteration = true
+			if hasPointerEvent {
+				if err := syncCursor(activePage, lastPointerEvent); err != nil {
+					return err
+				}
+			}
 			if activePage == startupPage && frame != startupFrame && startupPage.Navigation().State == browser.NavigationComplete {
 				if err := startup.observe(StartupFirstContentPresent, startupPage.Navigation()); err != nil {
 					return fmt.Errorf("window: observe first content presentation: %w", err)
@@ -426,17 +470,10 @@ func runSession(
 			}
 		}
 		if event.Kind == EventPointerMove {
-			cursor := pageCursorAt(activePage, event.X, event.Y)
-			if shell != nil {
-				cursor = shell.cursorAt(activePage, event)
-			}
-			if cursor != lastCursor {
-				if cursorBackend, ok := backend.(CursorBackend); ok {
-					if err := cursorBackend.SetCursor(cursor); err != nil {
-						return fmt.Errorf("window: update cursor: %w", err)
-					}
-				}
-				lastCursor = cursor
+			lastPointerEvent = event
+			hasPointerEvent = true
+			if err := syncCursor(activePage, event); err != nil {
+				return err
 			}
 		}
 		if shell != nil {
@@ -564,11 +601,28 @@ func pumpPageTasksObserved(ctx context.Context, page *browser.Page, afterTask fu
 	return count, err
 }
 
+// FramePacedBackend opts an interactive backend into yielding active-page task
+// pumping when a newly rendered Frame is ready to present before the task queue
+// is completely empty. Deterministic MemoryBackend tests omit this interface.
+type FramePacedBackend interface {
+	FramePacedPresentation() bool
+}
+
 func pumpPageTasksObservedUntilScrollPresentation(
 	ctx context.Context,
 	page *browser.Page,
 	afterTask func() error,
 	stopAfterRevision *uint64,
+) (int, bool, error) {
+	return pumpPageTasksObservedUntilPresentation(ctx, page, afterTask, stopAfterRevision, nil)
+}
+
+func pumpPageTasksObservedUntilPresentation(
+	ctx context.Context,
+	page *browser.Page,
+	afterTask func() error,
+	stopAfterRevision *uint64,
+	shouldYieldFrame func() bool,
 ) (int, bool, error) {
 	count := 0
 	for ; page.Realm.Tasks.Len() != 0; count++ {
@@ -584,6 +638,9 @@ func pumpPageTasksObservedUntilScrollPresentation(
 			}
 		}
 		if stopAfterRevision != nil && page.ScrollPresentationRevision() != *stopAfterRevision {
+			return count + 1, true, nil
+		}
+		if shouldYieldFrame != nil && shouldYieldFrame() {
 			return count + 1, true, nil
 		}
 	}
@@ -627,17 +684,21 @@ func routeEvent(page *browser.Page, event Event, state *inputState) error {
 		state.pressedTarget = target
 		state.pressedButton = event.Button
 		if ok {
-			state.focusTarget = target
+			state.focusTarget = focusTargetForHit(page, target)
 		}
 		return pointer(browser.InputPointerDown, target)
 	case EventPointerUp:
-		target, _ := page.HitTest(event.X, event.Y)
+		target, ok := page.HitTest(event.X, event.Y)
 		upErr := pointer(browser.InputPointerUp, target)
-		shouldClick := state.pressed && state.pressedButton == 0 && event.Button == 0 && target == state.pressedTarget
+		pressed := state.pressed
+		pressedTarget := state.pressedTarget
+		pressedButton := state.pressedButton
 		state.pressed = false
 		state.pressedTarget = browser.NodeHandle{}
-		if shouldClick {
-			return errors.Join(upErr, pointer(browser.InputClick, target))
+		if pressed && ok && pressedButton == 0 && event.Button == 0 {
+			if clickTarget, matched := commonClickTarget(page, pressedTarget, target); matched {
+				return errors.Join(upErr, pointer(browser.InputClick, clickTarget))
+			}
 		}
 		return upErr
 	case EventScroll:
@@ -657,11 +718,32 @@ func routeEvent(page *browser.Page, event Event, state *inputState) error {
 			Type: kind, Target: target, Key: event.Key, Code: event.Code,
 			Repeat: event.Repeat, IsComposing: event.Composing,
 		})
-		if event.Kind == EventKeyDown && event.Text != "" && !modifiers.Meta && !modifiers.Ctrl {
-			err = errors.Join(err, queue(browser.InputEvent{
-				Type: browser.InputBeforeInput, Target: target, Data: event.Text,
-				InputType: "insertText",
-			}))
+		if event.Kind == EventKeyDown && !modifiers.Meta && !modifiers.Ctrl {
+			if event.Text != "" {
+				err = errors.Join(err, queue(browser.InputEvent{
+					Type: browser.InputBeforeInput, Target: target, Data: event.Text,
+					InputType: "insertText",
+				}))
+			} else if isEditableTarget(page, target) {
+				switch event.Key {
+				case "Backspace":
+					err = errors.Join(err, queue(browser.InputEvent{
+						Type: browser.InputBeforeInput, Target: target, InputType: "deleteContentBackward",
+					}))
+				case "Delete":
+					err = errors.Join(err, queue(browser.InputEvent{
+						Type: browser.InputBeforeInput, Target: target, InputType: "deleteContentForward",
+					}))
+				case "Enter":
+					inputType := "insertParagraph"
+					if modifiers.Shift {
+						inputType = "insertLineBreak"
+					}
+					err = errors.Join(err, queue(browser.InputEvent{
+						Type: browser.InputBeforeInput, Target: target, InputType: inputType,
+					}))
+				}
+			}
 		}
 		return err
 	case EventTextInput, EventCompositionStart, EventCompositionUpdate, EventCompositionEnd:
@@ -707,12 +789,53 @@ func routeEvent(page *browser.Page, event Event, state *inputState) error {
 	}
 }
 
-func keyboardTarget(page *browser.Page, preferred browser.NodeHandle) (browser.NodeHandle, bool) {
-	if preferred.Node != dom.InvalidNodeID && preferred.Document == page.DocumentGeneration() {
-		return preferred, true
+func commonClickTarget(page *browser.Page, pressed, released browser.NodeHandle) (browser.NodeHandle, bool) {
+	if pressed.Node == dom.InvalidNodeID || released.Node == dom.InvalidNodeID || pressed.Document != released.Document {
+		return browser.NodeHandle{}, false
 	}
+	if pressed == released {
+		return released, true
+	}
+	pressedNode, ok := page.Resolve(pressed)
+	if !ok {
+		return browser.NodeHandle{}, false
+	}
+	releasedNode, ok := page.Resolve(released)
+	if !ok {
+		return browser.NodeHandle{}, false
+	}
+	ancestors := make(map[*dom.Node]struct{}, 16)
+	for current := pressedNode; current != nil; current = current.Parent {
+		if current.Type == dom.ElementNode {
+			ancestors[current] = struct{}{}
+		}
+	}
+	document := page.Document()
+	if document == nil {
+		return browser.NodeHandle{}, false
+	}
+	for current := releasedNode; current != nil; current = current.Parent {
+		if current.Type != dom.ElementNode {
+			continue
+		}
+		if _, found := ancestors[current]; !found {
+			continue
+		}
+		id, ok := document.ID(current)
+		if !ok {
+			return browser.NodeHandle{}, false
+		}
+		return browser.NodeHandle{Document: released.Document, Node: id}, true
+	}
+	return browser.NodeHandle{}, false
+}
+
+func keyboardTarget(page *browser.Page, preferred browser.NodeHandle) (browser.NodeHandle, bool) {
 	if active, ok := page.ActiveElementHandle(); ok {
 		return active, true
+	}
+	if preferred.Node != dom.InvalidNodeID && preferred.Document == page.DocumentGeneration() {
+		return preferred, true
 	}
 	document := page.Document()
 	if document == nil {
@@ -723,4 +846,70 @@ func keyboardTarget(page *browser.Page, preferred browser.NodeHandle) (browser.N
 		return browser.NodeHandle{}, false
 	}
 	return browser.NodeHandle{Document: page.DocumentGeneration(), Node: body}, true
+}
+
+func focusTargetForHit(page *browser.Page, target browser.NodeHandle) browser.NodeHandle {
+	node, ok := page.Resolve(target)
+	if !ok {
+		return target
+	}
+	if editableHost := dom.ContentEditableHost(node); editableHost != nil {
+		if document := page.Document(); document != nil {
+			if id, ok := document.ID(editableHost); ok {
+				return browser.NodeHandle{Document: target.Document, Node: id}
+			}
+		}
+	}
+	return target
+}
+
+func isEditableTarget(page *browser.Page, target browser.NodeHandle) bool {
+	node, ok := page.Resolve(target)
+	if !ok || node.Type != dom.ElementNode {
+		return false
+	}
+	if dom.IsContentEditable(node) {
+		return true
+	}
+	return node.Data == "input" || node.Data == "textarea"
+}
+
+type caretOverlaySignature struct {
+	target          browser.NodeHandle
+	contentEditable bool
+	caretKnown      bool
+	caretX          int
+	caretY          int
+	caretHeight     int
+	selStart        int
+	selEnd          int
+}
+
+func currentCaretSignature(page *browser.Page, state *inputState) caretOverlaySignature {
+	if page == nil {
+		return caretOverlaySignature{}
+	}
+	var focus browser.NodeHandle
+	if active, ok := page.ActiveElementHandle(); ok {
+		focus = active
+	} else if state != nil {
+		focus = state.focusTarget
+	}
+	if focus.Node == dom.InvalidNodeID {
+		return caretOverlaySignature{}
+	}
+	presentation, err := page.TextControlPresentation(focus)
+	if err != nil {
+		return caretOverlaySignature{}
+	}
+	return caretOverlaySignature{
+		target:          focus,
+		contentEditable: presentation.ContentEditable,
+		caretKnown:      presentation.CaretKnown,
+		caretX:          int(presentation.CaretX + 0.5),
+		caretY:          int(presentation.CaretY + 0.5),
+		caretHeight:     int(presentation.CaretHeight + 0.5),
+		selStart:        presentation.SelectionStart,
+		selEnd:          presentation.SelectionEnd,
+	}
 }

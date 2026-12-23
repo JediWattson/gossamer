@@ -633,6 +633,24 @@ type DOMElementHost interface {
 	StylePropertyNames(NodeHandle) ([]string, error)
 }
 
+// DocumentSelection mirrors dom.DocumentSelection with generation-safe handles
+// across the browser/engine boundary.
+type DocumentSelection struct {
+	AnchorNode   NodeHandle
+	AnchorOffset int
+	FocusNode    NodeHandle
+	FocusOffset  int
+}
+
+// DocumentSelectionHost is an optional extension implemented by browser hosts
+// that synchronize DOM Selection state with native caret & contenteditable
+// editing.
+type DocumentSelectionHost interface {
+	DocumentSelection() (DocumentSelection, bool, error)
+	SetDocumentSelection(DocumentSelection) error
+	ClearDocumentSelection() error
+}
+
 // DOMComputedStyleHost is an optional extension implemented by browser hosts
 // that expose layout-independent computed style. Computed declarations are
 // read-only and live: each property or name read asks the Page for its current

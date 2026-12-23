@@ -7,6 +7,7 @@ import (
 
 	"github.com/JediWattson/gossamer/internal/browser"
 	"github.com/JediWattson/gossamer/internal/nativeengine"
+	"github.com/JediWattson/gossamer/internal/render"
 )
 
 func runStrandDocumentScript(t *testing.T, name, document, source string) {
@@ -619,4 +620,88 @@ func TestStrandChUnitsLogicalMarginsBordersAndVisualViewport(t *testing.T) {
 			}
 		})()`,
 	)
+}
+
+func TestStrandVisualViewportDispatchesResizeEvent(t *testing.T) {
+	t.Parallel()
+	engine := nativeengine.New(nativeengine.Config{})
+	defer func() {
+		if err := engine.Close(); err != nil {
+			t.Errorf("Close engine: %v", err)
+		}
+	}()
+	browserRuntime, err := browser.NewWithEngine(engine)
+	if err != nil {
+		t.Fatalf("NewWithEngine: %v", err)
+	}
+	defer func() {
+		if err := browserRuntime.Close(); err != nil {
+			t.Errorf("Close runtime: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	page, err := browserRuntime.LoadPage(ctx, "https://gossamer.test/css/visual-viewport-resize", staticParityDocumentLoader{
+		document: `<!doctype html><html><body></body></html>`,
+	})
+	if err != nil {
+		t.Fatalf("LoadPage: %v", err)
+	}
+	runAll := func(name, source string) {
+		t.Helper()
+		if _, err := page.QueueScript(browser.ScriptSource{
+			URL:    "https://gossamer.test/css/" + name + ".js",
+			Source: source,
+		}); err != nil {
+			t.Fatalf("QueueScript %s: %v", name, err)
+		}
+		for page.Realm.Tasks.Len() != 0 {
+			if err := page.Realm.RunOne(ctx); err != nil {
+				t.Fatalf("RunOne %s: %v", name, err)
+			}
+		}
+	}
+	runAll("visual-viewport-resize-init", `
+		window.__vvSizes = [];
+		const onResize = (event) => {
+			if (event.target !== window.visualViewport) {
+				throw new Error("visualViewport resize target mismatch");
+			}
+			window.__vvSizes.push(window.visualViewport.width + "x" + window.visualViewport.height);
+		};
+		window.__vvOnResize = onResize;
+		window.visualViewport.addEventListener("resize", onResize);
+	`)
+	if realm, ok := engine.LatestRealm(); ok {
+		if err := realm.CollectGarbage(page); err != nil {
+			t.Fatalf("CollectGarbage with visualViewport listener: %v", err)
+		}
+	}
+	if _, err := page.QueueViewportResize(render.Viewport{Width: 1200, Height: 760}); err != nil {
+		t.Fatalf("QueueViewportResize: %v", err)
+	}
+	for page.Realm.Tasks.Len() != 0 {
+		if err := page.Realm.RunOne(ctx); err != nil {
+			t.Fatalf("RunOne resize 1: %v", err)
+		}
+	}
+	runAll("visual-viewport-resize-check", `
+		if (window.__vvSizes.join(",") !== "1200x760") {
+			throw new Error("unexpected visualViewport resize log: " + window.__vvSizes.join(","));
+		}
+		window.visualViewport.removeEventListener("resize", window.__vvOnResize);
+	`)
+	if _, err := page.QueueViewportResize(render.Viewport{Width: 900, Height: 500}); err != nil {
+		t.Fatalf("QueueViewportResize 2: %v", err)
+	}
+	for page.Realm.Tasks.Len() != 0 {
+		if err := page.Realm.RunOne(ctx); err != nil {
+			t.Fatalf("RunOne resize 2: %v", err)
+		}
+	}
+	runAll("visual-viewport-resize-removed", `
+		if (window.__vvSizes.length !== 1) {
+			throw new Error("visualViewport listener was not removed: " + window.__vvSizes.join(","));
+		}
+	`)
 }

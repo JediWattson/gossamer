@@ -48,6 +48,9 @@ type Document struct {
 	treeSequence      uint64
 	mutations         []MutationRecord
 	mutationRetainers uint32
+
+	selection    DocumentSelection
+	hasSelection bool
 }
 
 // NodeStore resolves logical identity in both directions. Backing nodes may

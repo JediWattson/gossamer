@@ -226,6 +226,10 @@ const (
 	nativeNodeListItem
 	nativeVisualViewportZero
 	nativeVisualViewportScale
+	nativeElementContentEditableGet
+	nativeElementContentEditableSet
+	nativeElementIsContentEditableGet
+	nativeSelectionSetBaseAndExtent
 )
 
 const (
@@ -258,6 +262,7 @@ const (
 	bindingHTMLOptionElementPrototype      = "\x00gossamer.html-option-element.prototype"
 	bindingHTMLButtonElementPrototype      = "\x00gossamer.html-button-element.prototype"
 	bindingHTMLDivElementPrototype         = "\x00gossamer.html-div-element.prototype"
+	bindingHTMLBRElementPrototype          = "\x00gossamer.html-br-element.prototype"
 	bindingHTMLIFrameElementPrototype      = "\x00gossamer.html-iframe-element.prototype"
 	bindingHTMLHeadElementPrototype        = "\x00gossamer.html-head-element.prototype"
 	bindingHTMLScriptElementPrototype      = "\x00gossamer.html-script-element.prototype"
@@ -354,6 +359,7 @@ type browserBindings struct {
 	htmlOptionElementPrototype      memory.Ref
 	htmlButtonElementPrototype      memory.Ref
 	htmlDivElementPrototype         memory.Ref
+	htmlBRElementPrototype          memory.Ref
 	htmlIFrameElementPrototype      memory.Ref
 	htmlHeadElementPrototype        memory.Ref
 	htmlScriptElementPrototype      memory.Ref
@@ -445,6 +451,7 @@ type browserBindings struct {
 	performance                     memory.Ref
 	history                         memory.Ref
 	location                        memory.Ref
+	visualViewport                  memory.Ref
 }
 
 type nativeRegistration struct {
@@ -771,6 +778,10 @@ func (realm *Realm) installBrowserNatives() error {
 		{nativeSelectionSelectAllChildren, realm.selectionSelectAllChildren},
 		{nativeSelectionDeleteFromDocument, realm.selectionDeleteFromDocument},
 		{nativeSelectionToString, realm.selectionToString},
+		{nativeSelectionSetBaseAndExtent, realm.selectionSetBaseAndExtent},
+		{nativeElementContentEditableGet, realm.elementContentEditableGet},
+		{nativeElementContentEditableSet, realm.elementContentEditableSet},
+		{nativeElementIsContentEditableGet, realm.elementIsContentEditableGet},
 		{nativeNodeFirstElementChild, realm.nodeRelation(browser.RelationFirstElementChild)},
 		{nativeNodeLastElementChild, realm.nodeRelation(browser.RelationLastElementChild)},
 		{nativeNodePreviousElementSibling, realm.nodeRelation(browser.RelationPreviousElementSibling)},
@@ -1005,6 +1016,7 @@ func (realm *Realm) prepareBrowserBindingsLocked(context *browserruntime.TaskCon
 			{bindingPerformance, &bindings.performance},
 			{bindingHistory, &bindings.history},
 			{bindingLocation, &bindings.location},
+			{"visualViewport", &bindings.visualViewport},
 			{bindingWindowPrototype, &bindings.windowPrototype},
 			{bindingDocumentPrototype, &bindings.documentPrototype},
 			{bindingNodePrototype, &bindings.nodePrototype},
@@ -1017,6 +1029,7 @@ func (realm *Realm) prepareBrowserBindingsLocked(context *browserruntime.TaskCon
 			{bindingHTMLOptionElementPrototype, &bindings.htmlOptionElementPrototype},
 			{bindingHTMLButtonElementPrototype, &bindings.htmlButtonElementPrototype},
 			{bindingHTMLDivElementPrototype, &bindings.htmlDivElementPrototype},
+			{bindingHTMLBRElementPrototype, &bindings.htmlBRElementPrototype},
 			{bindingHTMLIFrameElementPrototype, &bindings.htmlIFrameElementPrototype},
 			{bindingHTMLHeadElementPrototype, &bindings.htmlHeadElementPrototype},
 			{bindingHTMLScriptElementPrototype, &bindings.htmlScriptElementPrototype},
@@ -1497,6 +1510,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 	if err != nil {
 		return err
 	}
+	bindings.visualViewport = visualViewport
 	bindings.history, err = realm.newHistory(context, historyPrototype)
 	if err != nil {
 		return err
@@ -1628,6 +1642,7 @@ func (realm *Realm) installBrowserBindingsLocked(context *browserruntime.TaskCon
 		{bindingHTMLOptionElementPrototype, bindings.htmlOptionElementPrototype, false},
 		{bindingHTMLButtonElementPrototype, bindings.htmlButtonElementPrototype, false},
 		{bindingHTMLDivElementPrototype, bindings.htmlDivElementPrototype, false},
+		{bindingHTMLBRElementPrototype, bindings.htmlBRElementPrototype, false},
 		{bindingHTMLIFrameElementPrototype, bindings.htmlIFrameElementPrototype, false},
 		{bindingHTMLHeadElementPrototype, bindings.htmlHeadElementPrototype, false},
 		{bindingHTMLScriptElementPrototype, bindings.htmlScriptElementPrototype, false},
@@ -1966,6 +1981,7 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.selectionPrototype, "collapseToStart", 0, nativeSelectionCollapseToStart},
 		{realm.bindings.selectionPrototype, "collapseToEnd", 0, nativeSelectionCollapseToEnd},
 		{realm.bindings.selectionPrototype, "selectAllChildren", 1, nativeSelectionSelectAllChildren},
+		{realm.bindings.selectionPrototype, "setBaseAndExtent", 4, nativeSelectionSetBaseAndExtent},
 		{realm.bindings.selectionPrototype, "deleteFromDocument", 0, nativeSelectionDeleteFromDocument},
 		{realm.bindings.selectionPrototype, "toString", 0, nativeSelectionToString},
 	}
@@ -2061,6 +2077,8 @@ func (realm *Realm) installDOMPrototypeProperties(context *browserruntime.TaskCo
 		{realm.bindings.htmlElementPrototype, "hidden", nativeElementHiddenGet, nativeElementHiddenSet},
 		{realm.bindings.htmlElementPrototype, "inert", nativeElementInertGet, nativeElementInertSet},
 		{realm.bindings.htmlElementPrototype, "title", nativeElementTitleGet, nativeElementTitleSet},
+		{realm.bindings.htmlElementPrototype, "contentEditable", nativeElementContentEditableGet, nativeElementContentEditableSet},
+		{realm.bindings.htmlElementPrototype, "isContentEditable", nativeElementIsContentEditableGet, 0},
 		{realm.bindings.htmlScriptElementPrototype, "src", nativeScriptSourceGet, nativeScriptSourceSet},
 		{realm.bindings.htmlScriptElementPrototype, "async", nativeScriptAsyncGet, nativeScriptAsyncSet},
 		{realm.bindings.htmlScriptElementPrototype, "type", nativeElementTypeGet, nativeElementTypeSet},

@@ -504,7 +504,7 @@ func (context *layoutContext) layoutBlockSizedWithSubgrid(node *styledNode, cont
 				Bounds:            contentBounds,
 				Opacity:           1,
 				insets:            Edges{Top: border.Top + padding.Top, Right: border.Right + padding.Right, Bottom: border.Bottom + padding.Bottom, Left: border.Left + padding.Left},
-				pointerEventsNone: style.PointerEvents() == pointerEventsNone,
+				pointerEventsNone: style.PointerEvents() == pointerEventsNone || style.Visibility() != visibilityVisible,
 			},
 		}
 		box := &Box{
@@ -1577,6 +1577,7 @@ func (context *layoutContext) addListMarker(node *styledNode, box *Box) error {
 		Color:               node.style.Color(),
 		Visible:             node.style.Visibility() == visibilityVisible,
 		Underline:           node.style.Underline(),
+		pointerEventsNone:   node.style.PointerEvents() == pointerEventsNone || node.style.Visibility() != visibilityVisible,
 		paintOpacity:        1,
 		verticalOrientation: markerOrientation,
 	}
@@ -1841,7 +1842,7 @@ func (context *layoutContext) layoutInlineTokens(tokens []inlineToken, directChi
 						Bounds:                Rect{X: x + lineOffset + piece.x + justifiedOffset, Y: targetY, Width: piece.width, Height: piece.height},
 						Opacity:               piece.opacity,
 						percentHeightResolved: piece.percentHeightResolved,
-						pointerEventsNone:     piece.style.PointerEvents() == pointerEventsNone,
+						pointerEventsNone:     piece.style.PointerEvents() == pointerEventsNone || piece.style.Visibility() != visibilityVisible,
 					},
 				})
 				continue
@@ -1865,7 +1866,7 @@ func (context *layoutContext) layoutInlineTokens(tokens []inlineToken, directChi
 				Color:               textColor,
 				Visible:             piece.style.Visibility() == visibilityVisible,
 				Underline:           piece.style.Underline(),
-				pointerEventsNone:   piece.style.PointerEvents() == pointerEventsNone,
+				pointerEventsNone:   piece.style.PointerEvents() == pointerEventsNone || piece.style.Visibility() != visibilityVisible,
 				paintOpacity:        clamp(piece.opacity, 0, 1),
 				verticalOrientation: piece.orientation,
 			}

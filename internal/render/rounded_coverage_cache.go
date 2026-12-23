@@ -7,7 +7,10 @@ import (
 	"sync"
 )
 
-const maxRoundedCoverageCacheBytes = 8 * 1024 * 1024
+const (
+	maxRoundedCoverageCacheBytes = 16 * 1024 * 1024
+	maxRoundedCoverageEntryBytes = 2 * 1024 * 1024
+)
 
 type roundedCoverageKey struct {
 	rectangle       [4]uint64
@@ -50,7 +53,7 @@ func (cache *roundedCoverageCache) paint(target *image.RGBA, rectangle Rect, rad
 		return false
 	}
 	entryBytes := maskBounds.Dx() * maskBounds.Dy() * 2
-	if entryBytes <= 0 || entryBytes > maxRoundedCoverageCacheBytes {
+	if entryBytes <= 0 || entryBytes > maxRoundedCoverageEntryBytes {
 		return false
 	}
 	cache.mutex.RLock()

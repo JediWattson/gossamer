@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"sync"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/math/f64"
@@ -319,12 +320,16 @@ func rasterizeAtScaleIntoRangeWithGroupsCapture(displayList DisplayList, fonts *
 			if opacity < 1 {
 				options = &xdraw.Options{SrcMask: image.NewUniform(color.Alpha{A: uint8(math.Round(opacity * 255))})}
 			}
+			var imgCache *scaledImageCache
+			if paintCache != nil {
+				imgCache = &paintCache.images
+			}
 			target, scratch := commandPaintTarget(canvas, command)
 			if scratch {
-				scaleImage(target, destination, command.Image, options)
+				scaleImageCached(target, destination, command.Image, options, imgCache)
 				compositeCommandScratch(canvas, target, command, &clipMasks, commandShapeModeBounds(command, shapeBounds, true))
 			} else {
-				scaleImage(target, destination, command.Image, options)
+				scaleImageCached(target, destination, command.Image, options, imgCache)
 			}
 
 		case DrawRoundedBorderCommand:
@@ -335,8 +340,12 @@ func rasterizeAtScaleIntoRangeWithGroupsCapture(displayList DisplayList, fonts *
 			}
 
 		case DrawBoxShadowCommand:
+			var shadowCache *boxShadowMaskCache
+			if paintCache != nil {
+				shadowCache = &paintCache.shadows
+			}
 			target, scratch := commandPaintTarget(canvas, command)
-			paintBoxShadow(target, command)
+			paintBoxShadowCached(target, command, shadowCache)
 			if scratch {
 				compositeCommandScratch(canvas, target, command, &clipMasks, commandShapeModeBounds(command, shapeBounds, true))
 			}
@@ -389,6 +398,14 @@ func rasterizeAtScaleIntoRangeWithGroupsCapture(displayList DisplayList, fonts *
 			compositeRasterLayer(layers[len(layers)-1].canvas, group)
 
 		case BeginTransformCommand:
+			t := command.Transform
+			if t.A == 1 && t.B == 0 && t.C == 0 && t.D == 1 && t.E == 0 && t.F == 0 && !hasTransformLayer(layers) {
+				layers = append(layers, rasterLayer{
+					canvas: canvas, shapeBounds: shapeBounds, kind: rasterTransformLayer,
+					direct: true, transform: t,
+				})
+				continue
+			}
 			fullLayerBounds := groupBounds[commandIndex].Intersect(bounds)
 			layerBounds := fullLayerBounds
 			commandEnd, groupClosed := matchingTransformEnd(displayList.Commands, commandIndex)
@@ -423,6 +440,9 @@ func rasterizeAtScaleIntoRangeWithGroupsCapture(displayList DisplayList, fonts *
 			}
 			group := layers[len(layers)-1]
 			layers = layers[:len(layers)-1]
+			if group.direct {
+				continue
+			}
 			if group.cacheable && group.commandEnd == commandIndex {
 				samples := image.NewRGBA64(group.cacheOutput)
 				matrix := f64.Aff3{
@@ -520,12 +540,38 @@ func compositeRasterLayer(destination *image.RGBA, layer rasterLayer) {
 		if clipBounds.Empty() {
 			return
 		}
-		mask := image.NewAlpha(clipBounds)
 		if layer.radii.empty() {
-			draw.Draw(mask, clipBounds, image.NewUniform(color.Alpha{A: 0xff}), image.Point{}, draw.Src)
-		} else {
-			paintRoundedRectWithMode(mask, layer.clip, layer.radii, color.NRGBA{A: 0xff}, layer.shapeBounds)
+			draw.Draw(destination, clipBounds, layer.canvas, clipBounds.Min, draw.Over)
+			return
 		}
+		rightEdge := layer.clip.X + layer.clip.Width
+		if layer.clip.X == math.Floor(layer.clip.X) && rightEdge == math.Floor(rightEdge) {
+			topCapY := int(math.Ceil(layer.clip.Y+math.Max(layer.radii.TopLeft.Y, layer.radii.TopRight.Y))) + 1
+			botCapY := int(math.Floor(layer.clip.Y+layer.clip.Height-math.Max(layer.radii.BottomLeft.Y, layer.radii.BottomRight.Y))) - 1
+			midY0 := max(clipBounds.Min.Y, topCapY)
+			midY1 := min(clipBounds.Max.Y, botCapY)
+			if midY1 > midY0+128 {
+				if midY0 > clipBounds.Min.Y {
+					topBounds := image.Rect(clipBounds.Min.X, clipBounds.Min.Y, clipBounds.Max.X, midY0)
+					topMask := image.NewAlpha(topBounds)
+					paintRoundedRectWithinMode(topMask, layer.clip, layer.radii, color.NRGBA{A: 0xff}, topBounds, layer.shapeBounds)
+					draw.DrawMask(destination, topBounds, layer.canvas, topBounds.Min, topMask, topBounds.Min, draw.Over)
+				}
+				midBounds := image.Rect(int(layer.clip.X), midY0, int(rightEdge), midY1).Intersect(clipBounds)
+				if !midBounds.Empty() {
+					draw.Draw(destination, midBounds, layer.canvas, midBounds.Min, draw.Over)
+				}
+				if midY1 < clipBounds.Max.Y {
+					botBounds := image.Rect(clipBounds.Min.X, midY1, clipBounds.Max.X, clipBounds.Max.Y)
+					botMask := image.NewAlpha(botBounds)
+					paintRoundedRectWithinMode(botMask, layer.clip, layer.radii, color.NRGBA{A: 0xff}, botBounds, layer.shapeBounds)
+					draw.DrawMask(destination, botBounds, layer.canvas, botBounds.Min, botMask, botBounds.Min, draw.Over)
+				}
+				return
+			}
+		}
+		mask := image.NewAlpha(clipBounds)
+		paintRoundedRectWithMode(mask, layer.clip, layer.radii, color.NRGBA{A: 0xff}, layer.shapeBounds)
 		draw.DrawMask(destination, clipBounds, layer.canvas, clipBounds.Min, mask, clipBounds.Min, draw.Over)
 	}
 }
@@ -538,10 +584,21 @@ func drawRGBA64Over(destination *image.RGBA, source *image.RGBA64) {
 	if destination == nil || source == nil {
 		return
 	}
-	bounds := destination.Bounds().Intersect(source.Bounds())
+	drawRGBA64OverAt(destination, source.Bounds(), source)
+}
+
+func drawRGBA64OverAt(destination *image.RGBA, dstRect image.Rectangle, source *image.RGBA64) {
+	if destination == nil || source == nil {
+		return
+	}
+	bounds := destination.Bounds().Intersect(dstRect)
+	if bounds.Empty() {
+		return
+	}
+	srcMin := source.Bounds().Min
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		destinationOffset := destination.PixOffset(bounds.Min.X, y)
-		sourceOffset := source.PixOffset(bounds.Min.X, y)
+		sourceOffset := source.PixOffset(srcMin.X+(bounds.Min.X-dstRect.Min.X), srcMin.Y+(y-dstRect.Min.Y))
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
 			sr := uint32(source.Pix[sourceOffset])<<8 | uint32(source.Pix[sourceOffset+1])
 			sg := uint32(source.Pix[sourceOffset+2])<<8 | uint32(source.Pix[sourceOffset+3])
@@ -803,7 +860,7 @@ func commandPaintTarget(canvas *image.RGBA, command Command) (*image.RGBA, bool)
 
 func hasTransformLayer(layers []rasterLayer) bool {
 	for index := len(layers) - 1; index > 0; index-- {
-		if layers[index].kind == rasterTransformLayer {
+		if layers[index].kind == rasterTransformLayer && !layers[index].direct {
 			return true
 		}
 	}
@@ -848,17 +905,37 @@ func commandScratchBounds(command Command, bounds image.Rectangle) image.Rectang
 }
 
 func scaleImage(target draw.Image, destination image.Rectangle, source image.Image, options *xdraw.Options) {
+	scaleImageCached(target, destination, source, options, nil)
+}
+
+func scaleImageCached(target draw.Image, destination image.Rectangle, source image.Image, options *xdraw.Options, cache *scaledImageCache) {
 	sourceBounds := source.Bounds()
-	if destination.Dx() == sourceBounds.Dx() && destination.Dy() == sourceBounds.Dy() {
+	dstW, dstH := destination.Dx(), destination.Dy()
+	if dstW <= 0 || dstH <= 0 {
+		return
+	}
+	if dstW == sourceBounds.Dx() && dstH == sourceBounds.Dy() {
 		xdraw.Copy(target, destination.Min, source, sourceBounds, draw.Over, options)
 		return
 	}
-	// Cubic resampling preserves considerably more detail when a large decoded
-	// image is reduced into a CSS box. Approximate bilinear remains a good,
-	// bounded choice for enlargement where cubic ringing is more visible.
 	scaler := xdraw.Scaler(xdraw.ApproxBiLinear)
-	if destination.Dx() < sourceBounds.Dx() || destination.Dy() < sourceBounds.Dy() {
+	if dstW < sourceBounds.Dx() || dstH < sourceBounds.Dy() {
 		scaler = xdraw.CatmullRom
+	}
+	if cache != nil && options == nil {
+		if dstRGBA, ok := target.(*image.RGBA); ok && dstW*dstH*8 <= maxScaledImageCacheBytes/2 {
+			if key, ok := makeScaledImageKey(source, sourceBounds, dstW, dstH); ok {
+				if cached, hit := cache.get(key); hit {
+					drawRGBA64OverAt(dstRGBA, destination, cached)
+					return
+				}
+				samples := image.NewRGBA64(image.Rect(0, 0, dstW, dstH))
+				scaler.Scale(samples, samples.Bounds(), source, sourceBounds, draw.Src, nil)
+				cache.put(key, samples)
+				drawRGBA64OverAt(dstRGBA, destination, samples)
+				return
+			}
+		}
 	}
 	scaler.Scale(target, destination, source, sourceBounds, draw.Over, options)
 }
@@ -975,8 +1052,54 @@ func paintRoundedBorder(target draw.Image, command Command) {
 	}
 	innerRadii := insetCornerRadii(command.Radii, command.BorderWidths)
 	bounds := rectImageBounds(outer).Intersect(target.Bounds())
+	if bounds.Empty() {
+		return
+	}
+	// Rows inside [hollowY0, hollowY1) lie strictly between the top and bottom
+	// corner curves of both outer and inner, so every pixel x in [hollowX0, hollowX1)
+	// has coverage == 1 - 1 == 0 and can be skipped in O(1).
+	topCurveEnd := math.Max(
+		math.Max(outer.Y+command.Radii.TopLeft.Y, outer.Y+command.Radii.TopRight.Y),
+		math.Max(inner.Y+innerRadii.TopLeft.Y, inner.Y+innerRadii.TopRight.Y),
+	)
+	botCurveStart := math.Min(
+		math.Min(outer.Y+outer.Height-command.Radii.BottomLeft.Y, outer.Y+outer.Height-command.Radii.BottomRight.Y),
+		math.Min(inner.Y+inner.Height-innerRadii.BottomLeft.Y, inner.Y+inner.Height-innerRadii.BottomRight.Y),
+	)
+	hollowY0 := int(math.Ceil(topCurveEnd))
+	hollowY1 := int(math.Floor(botCurveStart))
+	hollowX0 := max(bounds.Min.X, int(math.Ceil(inner.X)))
+	hollowX1 := min(bounds.Max.X, int(math.Floor(inner.X+inner.Width)))
+
+	// Even on pill-shaped boxes where hollowY0 >= hollowY1 (radiusY == height/2),
+	// rows strictly inside [innerY0, innerY1) have straight horizontal edges
+	// between [pillHollowX0, pillHollowX1), where coverage == 1 - 1 == 0.
+	leftCurveEnd := math.Max(
+		math.Max(outer.X+command.Radii.TopLeft.X, outer.X+command.Radii.BottomLeft.X),
+		math.Max(inner.X+innerRadii.TopLeft.X, inner.X+innerRadii.BottomLeft.X),
+	)
+	rightCurveStart := math.Min(
+		math.Min(outer.X+outer.Width-command.Radii.TopRight.X, outer.X+outer.Width-command.Radii.BottomRight.X),
+		math.Min(inner.X+inner.Width-innerRadii.TopRight.X, inner.X+inner.Width-innerRadii.BottomRight.X),
+	)
+	innerY0 := int(math.Ceil(inner.Y))
+	innerY1 := int(math.Floor(inner.Y + inner.Height))
+	pillHollowX0 := max(bounds.Min.X, int(math.Ceil(leftCurveEnd)))
+	pillHollowX1 := min(bounds.Max.X, int(math.Floor(rightCurveStart)))
+
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		rowSkipX0, rowSkipX1 := 0, 0
+		if y >= hollowY0 && y < hollowY1 && hollowX1 > hollowX0 {
+			rowSkipX0, rowSkipX1 = hollowX0, hollowX1
+		} else if y >= innerY0 && y < innerY1 && pillHollowX1 > pillHollowX0 {
+			rowSkipX0, rowSkipX1 = pillHollowX0, pillHollowX1
+		}
+		canSkip := rowSkipX1 > rowSkipX0
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if canSkip && x == rowSkipX0 {
+				x = rowSkipX1 - 1
+				continue
+			}
 			coverage := roundedRectCoverage(outer, command.Radii, x, y) - roundedRectCoverage(inner, innerRadii, x, y)
 			if coverage <= 0 {
 				continue
@@ -1045,7 +1168,87 @@ func pointInRoundedRect(rectangle Rect, radii CornerRadii, x, y float64) bool {
 	return true
 }
 
+type boxShadowScratch struct {
+	pix     []uint8
+	colSums []int32
+}
+
+var boxShadowScratchPool = sync.Pool{
+	New: func() any { return &boxShadowScratch{} },
+}
+
+func acquireBoxShadowScratch(pixelCount, bufCount, width int) (*boxShadowScratch, [3][]uint8, []int32) {
+	totalBytes := pixelCount * bufCount
+	s := boxShadowScratchPool.Get().(*boxShadowScratch)
+	if cap(s.pix) < totalBytes {
+		s.pix = make([]uint8, totalBytes)
+	} else {
+		s.pix = s.pix[:totalBytes]
+		clear(s.pix)
+	}
+	if cap(s.colSums) < width {
+		s.colSums = make([]int32, width)
+	} else {
+		s.colSums = s.colSums[:width]
+	}
+	var bufs [3][]uint8
+	for i := 0; i < bufCount; i++ {
+		bufs[i] = s.pix[i*pixelCount : (i+1)*pixelCount]
+	}
+	return s, bufs, s.colSums
+}
+
+func releaseBoxShadowScratch(s *boxShadowScratch) {
+	if s != nil && cap(s.pix) <= 64_000_000 {
+		boxShadowScratchPool.Put(s)
+	}
+}
+
 func paintBoxShadow(target draw.Image, command Command) {
+	paintBoxShadowCached(target, command, nil)
+}
+
+func makeBoxShadowCacheKey(command Command, unclipped image.Rectangle, blurRadius int) (boxShadowCacheKey, bool) {
+	if unclipped.Empty() || int64(unclipped.Dx())*int64(unclipped.Dy()) > maxBoxShadowCacheBytes/2 {
+		return boxShadowCacheKey{}, false
+	}
+	relX := command.Rect.X - float64(unclipped.Min.X)
+	relY := command.Rect.Y - float64(unclipped.Min.Y)
+	vals := [...]float64{
+		relX, relY, command.Rect.Width, command.Rect.Height,
+		command.Radii.TopLeft.X, command.Radii.TopLeft.Y,
+		command.Radii.TopRight.X, command.Radii.TopRight.Y,
+		command.Radii.BottomRight.X, command.Radii.BottomRight.Y,
+		command.Radii.BottomLeft.X, command.Radii.BottomLeft.Y,
+		command.ShadowSpread, command.ShadowOffsetX, command.ShadowOffsetY,
+	}
+	for _, v := range vals {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return boxShadowCacheKey{}, false
+		}
+	}
+	key := boxShadowCacheKey{
+		localW:     unclipped.Dx(),
+		localH:     unclipped.Dy(),
+		blurRadius: blurRadius,
+		inset:      command.ShadowInset,
+		spread:     math.Float64bits(command.ShadowSpread),
+		offsetX:    math.Float64bits(command.ShadowOffsetX),
+		offsetY:    math.Float64bits(command.ShadowOffsetY),
+	}
+	for i := 0; i < 4; i++ {
+		key.shapeRel[i] = math.Float64bits(vals[i])
+	}
+	for i := 0; i < 8; i++ {
+		key.radii[i] = math.Float64bits(vals[4+i])
+	}
+	return key, true
+}
+
+func paintBoxShadowCached(target draw.Image, command Command, shadowCache *boxShadowMaskCache) {
+	if command.Color.A == 0 {
+		return
+	}
 	blurRadius := min(128, max(0, int(math.Ceil(command.ShadowBlur/2))))
 	padding := blurRadius*3 + 2
 	unclipped := rectImageBounds(Rect{
@@ -1061,58 +1264,134 @@ func paintBoxShadow(target draw.Image, command Command) {
 	if writeBounds.Empty() {
 		return
 	}
-	local := unclipped.Intersect(expandDamageRect(writeBounds, padding))
-	if local.Empty() || int64(local.Dx())*int64(local.Dy()) > 32_000_000 {
-		return
-	}
-	mask := image.NewAlpha(local)
-	if command.ShadowInset {
-		draw.Draw(mask, local, image.NewUniform(color.Alpha{A: 0xff}), image.Point{}, draw.Src)
-		hole := Rect{
-			X:      command.Rect.X + command.ShadowSpread + command.ShadowOffsetX,
-			Y:      command.Rect.Y + command.ShadowSpread + command.ShadowOffsetY,
-			Width:  math.Max(0, command.Rect.Width-2*command.ShadowSpread),
-			Height: math.Max(0, command.Rect.Height-2*command.ShadowSpread),
+
+	var maskPix []uint8
+	var maskOrigin image.Point
+	var maskStride int
+
+	cacheKey, cacheEligible := makeBoxShadowCacheKey(command, unclipped, blurRadius)
+	if cacheEligible && shadowCache != nil {
+		if entry, hit := shadowCache.get(cacheKey); hit && entry.width == unclipped.Dx() && entry.height == unclipped.Dy() {
+			maskPix = entry.pix
+			maskOrigin = unclipped.Min
+			maskStride = entry.width
 		}
-		holeRadii := insetCornerRadii(command.Radii, Edges{
-			Top: command.ShadowSpread, Right: command.ShadowSpread,
-			Bottom: command.ShadowSpread, Left: command.ShadowSpread,
-		})
-		holeMask := image.NewAlpha(local)
-		paintRoundedRectWithMode(holeMask, hole, holeRadii, color.NRGBA{A: 0xff}, unclipped)
-		for y := local.Min.Y; y < local.Max.Y; y++ {
-			for x := local.Min.X; x < local.Max.X; x++ {
-				mask.SetAlpha(x, y, color.Alpha{A: 0xff - holeMask.AlphaAt(x, y).A})
+	}
+
+	var arena *boxShadowScratch
+	if maskPix == nil {
+		local := unclipped.Intersect(expandDamageRect(writeBounds, padding))
+		if cacheEligible && shadowCache != nil {
+			local = unclipped
+		}
+		pixelCount := local.Dx() * local.Dy()
+		if local.Empty() || int64(local.Dx())*int64(local.Dy()) > 32_000_000 {
+			return
+		}
+		bufCount := 1
+		if blurRadius > 0 || command.ShadowInset {
+			bufCount = 3
+		}
+		var bufs [3][]uint8
+		var colSums []int32
+		arena, bufs, colSums = acquireBoxShadowScratch(pixelCount, bufCount, local.Dx())
+		defer releaseBoxShadowScratch(arena)
+
+		relOrigin := image.Rect(0, 0, local.Dx(), local.Dy())
+		relUnclipped := unclipped.Sub(local.Min)
+		shiftX := float64(local.Min.X)
+		shiftY := float64(local.Min.Y)
+
+		mask := &image.Alpha{Pix: bufs[0], Stride: local.Dx(), Rect: relOrigin}
+		if command.ShadowInset {
+			for i := range mask.Pix {
+				mask.Pix[i] = 0xff
+			}
+			hole := Rect{
+				X:      command.Rect.X - shiftX + command.ShadowSpread + command.ShadowOffsetX,
+				Y:      command.Rect.Y - shiftY + command.ShadowSpread + command.ShadowOffsetY,
+				Width:  math.Max(0, command.Rect.Width-2*command.ShadowSpread),
+				Height: math.Max(0, command.Rect.Height-2*command.ShadowSpread),
+			}
+			holeRadii := insetCornerRadii(command.Radii, Edges{
+				Top: command.ShadowSpread, Right: command.ShadowSpread,
+				Bottom: command.ShadowSpread, Left: command.ShadowSpread,
+			})
+			holeMask := &image.Alpha{Pix: bufs[1], Stride: local.Dx(), Rect: relOrigin}
+			paintRoundedRectWithMode(holeMask, hole, holeRadii, color.NRGBA{A: 0xff}, relUnclipped)
+			for i, v := range holeMask.Pix {
+				mask.Pix[i] = 0xff - v
+			}
+			if blurRadius > 0 {
+				clear(bufs[1])
+			}
+		} else {
+			shape := Rect{
+				X:      command.Rect.X - shiftX + command.ShadowOffsetX - command.ShadowSpread,
+				Y:      command.Rect.Y - shiftY + command.ShadowOffsetY - command.ShadowSpread,
+				Width:  math.Max(0, command.Rect.Width+2*command.ShadowSpread),
+				Height: math.Max(0, command.Rect.Height+2*command.ShadowSpread),
+			}
+			spread := math.Max(0, command.ShadowSpread)
+			shapeRadii := CornerRadii{
+				TopLeft:     CornerRadius{X: command.Radii.TopLeft.X + spread, Y: command.Radii.TopLeft.Y + spread},
+				TopRight:    CornerRadius{X: command.Radii.TopRight.X + spread, Y: command.Radii.TopRight.Y + spread},
+				BottomRight: CornerRadius{X: command.Radii.BottomRight.X + spread, Y: command.Radii.BottomRight.Y + spread},
+				BottomLeft:  CornerRadius{X: command.Radii.BottomLeft.X + spread, Y: command.Radii.BottomLeft.Y + spread},
+			}
+			paintRoundedRectWithMode(mask, shape, shapeRadii, color.NRGBA{A: 0xff}, relUnclipped)
+		}
+		if blurRadius > 0 {
+			temporary := &image.Alpha{Pix: bufs[1], Stride: local.Dx(), Rect: relOrigin}
+			scratch := &image.Alpha{Pix: bufs[2], Stride: local.Dx(), Rect: relOrigin}
+			for pass := 0; pass < 3; pass++ {
+				boxBlurAlphaWithColSums(scratch, temporary, mask, blurRadius, colSums)
+				mask, scratch = scratch, mask
 			}
 		}
-	} else {
-		shape := Rect{
-			X:      command.Rect.X + command.ShadowOffsetX - command.ShadowSpread,
-			Y:      command.Rect.Y + command.ShadowOffsetY - command.ShadowSpread,
-			Width:  math.Max(0, command.Rect.Width+2*command.ShadowSpread),
-			Height: math.Max(0, command.Rect.Height+2*command.ShadowSpread),
-		}
-		spread := math.Max(0, command.ShadowSpread)
-		shapeRadii := CornerRadii{
-			TopLeft:     CornerRadius{X: command.Radii.TopLeft.X + spread, Y: command.Radii.TopLeft.Y + spread},
-			TopRight:    CornerRadius{X: command.Radii.TopRight.X + spread, Y: command.Radii.TopRight.Y + spread},
-			BottomRight: CornerRadius{X: command.Radii.BottomRight.X + spread, Y: command.Radii.BottomRight.Y + spread},
-			BottomLeft:  CornerRadius{X: command.Radii.BottomLeft.X + spread, Y: command.Radii.BottomLeft.Y + spread},
-		}
-		paintRoundedRectWithMode(mask, shape, shapeRadii, color.NRGBA{A: 0xff}, unclipped)
-	}
-	if blurRadius > 0 {
-		temporary := image.NewAlpha(local)
-		scratch := image.NewAlpha(local)
-		for pass := 0; pass < 3; pass++ {
-			boxBlurAlphaInto(scratch, temporary, mask, blurRadius)
-			mask, scratch = scratch, mask
+		maskPix = mask.Pix
+		maskOrigin = local.Min
+		maskStride = local.Dx()
+		if cacheEligible && shadowCache != nil && local == unclipped {
+			shadowCache.put(cacheKey, maskPix, local.Dx(), local.Dy())
 		}
 	}
+
+	skipY0, skipY1, skipX0, skipX1 := 0, 0, 0, 0
+	pillY0, pillY1, pillSkipX0, pillSkipX1 := 0, 0, 0, 0
+	if !command.ShadowInset && command.Rect.Width > 0 && command.Rect.Height > 0 {
+		topR := math.Max(command.Radii.TopLeft.Y, command.Radii.TopRight.Y)
+		botR := math.Max(command.Radii.BottomLeft.Y, command.Radii.BottomRight.Y)
+		skipY0 = int(math.Ceil(command.Rect.Y + topR))
+		skipY1 = int(math.Floor(command.Rect.Y + command.Rect.Height - botR))
+		skipX0 = max(writeBounds.Min.X, int(math.Ceil(command.Rect.X)))
+		skipX1 = min(writeBounds.Max.X, int(math.Floor(command.Rect.X+command.Rect.Width)))
+
+		leftR := math.Max(command.Radii.TopLeft.X, command.Radii.BottomLeft.X)
+		rightR := math.Max(command.Radii.TopRight.X, command.Radii.BottomRight.X)
+		pillY0 = int(math.Ceil(command.Rect.Y))
+		pillY1 = int(math.Floor(command.Rect.Y + command.Rect.Height))
+		pillSkipX0 = max(writeBounds.Min.X, int(math.Ceil(command.Rect.X+leftR)))
+		pillSkipX1 = min(writeBounds.Max.X, int(math.Floor(command.Rect.X+command.Rect.Width-rightR)))
+	}
+
 	for y := writeBounds.Min.Y; y < writeBounds.Max.Y; y++ {
-		maskRow := mask.Pix[(y-local.Min.Y)*mask.Stride:]
+		maskRow := maskPix[(y-maskOrigin.Y)*maskStride:]
+		rowSkipX0, rowSkipX1 := 0, 0
+		if !command.ShadowInset {
+			if y >= skipY0 && y < skipY1 && skipX1 > skipX0 {
+				rowSkipX0, rowSkipX1 = skipX0, skipX1
+			} else if y >= pillY0 && y < pillY1 && pillSkipX1 > pillSkipX0 {
+				rowSkipX0, rowSkipX1 = pillSkipX0, pillSkipX1
+			}
+		}
+		canSkip := rowSkipX1 > rowSkipX0
 		for x := writeBounds.Min.X; x < writeBounds.Max.X; x++ {
-			alpha := maskRow[x-local.Min.X]
+			if canSkip && x == rowSkipX0 {
+				x = rowSkipX1 - 1
+				continue
+			}
+			alpha := maskRow[x-maskOrigin.X]
 			if alpha == 0 {
 				continue
 			}
@@ -1137,6 +1416,14 @@ func boxBlurAlpha(source *image.Alpha, radius int) *image.Alpha {
 }
 
 func boxBlurAlphaInto(result, temporary, source *image.Alpha, radius int) {
+	width := source.Bounds().Dx()
+	if width <= 0 {
+		return
+	}
+	boxBlurAlphaWithColSums(result, temporary, source, radius, make([]int32, width))
+}
+
+func boxBlurAlphaWithColSums(result, temporary, source *image.Alpha, radius int, colSums []int32) {
 	bounds := source.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()
 	if width <= 0 || height <= 0 {
@@ -1145,38 +1432,88 @@ func boxBlurAlphaInto(result, temporary, source *image.Alpha, radius int) {
 	for y := 0; y < height; y++ {
 		srcRow := source.Pix[y*source.Stride : y*source.Stride+width]
 		tmpRow := temporary.Pix[y*temporary.Stride : y*temporary.Stride+width]
-		sum := 0
+		sum := uint32(0)
 		limit := min(width-1, radius)
 		for x := 0; x <= limit; x++ {
-			sum += int(srcRow[x])
+			sum += uint32(srcRow[x])
 		}
-		for x := 0; x < width; x++ {
-			count := min(width-1, x+radius) - max(0, x-radius) + 1
-			tmpRow[x] = uint8(sum / count)
-			if remove := x - radius; remove >= 0 {
-				sum -= int(srcRow[remove])
+		if width > 2*radius+1 {
+			for x := 0; x < radius; x++ {
+				count := uint64(x + radius + 1)
+				recip := ((uint64(1) << 32) + count - 1) / count
+				tmpRow[x] = uint8((uint64(sum) * recip) >> 32)
+				sum += uint32(srcRow[x+radius+1])
 			}
-			if add := x + radius + 1; add < width {
-				sum += int(srcRow[add])
+			midEnd := width - radius - 1
+			midCount := uint64(2*radius + 1)
+			midRecip := ((uint64(1) << 32) + midCount - 1) / midCount
+			for x := radius; x < midEnd; x++ {
+				tmpRow[x] = uint8((uint64(sum) * midRecip) >> 32)
+				sum = sum - uint32(srcRow[x-radius]) + uint32(srcRow[x+radius+1])
+			}
+			for x := midEnd; x < width; x++ {
+				count := uint64(width - (x - radius))
+				recip := ((uint64(1) << 32) + count - 1) / count
+				tmpRow[x] = uint8((uint64(sum) * recip) >> 32)
+				sum -= uint32(srcRow[x-radius])
+			}
+		} else {
+			for x := 0; x < width; x++ {
+				count := uint64(min(width-1, x+radius) - max(0, x-radius) + 1)
+				recip := ((uint64(1) << 32) + count - 1) / count
+				tmpRow[x] = uint8((uint64(sum) * recip) >> 32)
+				if remove := x - radius; remove >= 0 {
+					sum -= uint32(srcRow[remove])
+				}
+				if add := x + radius + 1; add < width {
+					sum += uint32(srcRow[add])
+				}
 			}
 		}
 	}
+
 	tmpStride := temporary.Stride
 	dstStride := result.Stride
+	clear(colSums[:width])
 	limitY := min(height-1, radius)
-	for x := 0; x < width; x++ {
-		sum := 0
-		for y := 0; y <= limitY; y++ {
-			sum += int(temporary.Pix[y*tmpStride+x])
+	for y := 0; y <= limitY; y++ {
+		row := temporary.Pix[y*tmpStride : y*tmpStride+width]
+		for x := 0; x < width; x++ {
+			colSums[x] += int32(row[x])
 		}
-		for y := 0; y < height; y++ {
-			count := min(height-1, y+radius) - max(0, y-radius) + 1
-			result.Pix[y*dstStride+x] = uint8(sum / count)
-			if remove := y - radius; remove >= 0 {
-				sum -= int(temporary.Pix[remove*tmpStride+x])
+	}
+	for y := 0; y < height; y++ {
+		count := uint64(min(height-1, y+radius) - max(0, y-radius) + 1)
+		recip := ((uint64(1) << 32) + count - 1) / count
+		dstRow := result.Pix[y*dstStride : y*dstStride+width]
+		removeY := y - radius
+		addY := y + radius + 1
+		switch {
+		case removeY >= 0 && addY < height:
+			remRow := temporary.Pix[removeY*tmpStride : removeY*tmpStride+width]
+			addRow := temporary.Pix[addY*tmpStride : addY*tmpStride+width]
+			for x := 0; x < width; x++ {
+				s := colSums[x]
+				dstRow[x] = uint8((uint64(uint32(s)) * recip) >> 32)
+				colSums[x] = s - int32(remRow[x]) + int32(addRow[x])
 			}
-			if add := y + radius + 1; add < height {
-				sum += int(temporary.Pix[add*tmpStride+x])
+		case addY < height:
+			addRow := temporary.Pix[addY*tmpStride : addY*tmpStride+width]
+			for x := 0; x < width; x++ {
+				s := colSums[x]
+				dstRow[x] = uint8((uint64(uint32(s)) * recip) >> 32)
+				colSums[x] = s + int32(addRow[x])
+			}
+		case removeY >= 0:
+			remRow := temporary.Pix[removeY*tmpStride : removeY*tmpStride+width]
+			for x := 0; x < width; x++ {
+				s := colSums[x]
+				dstRow[x] = uint8((uint64(uint32(s)) * recip) >> 32)
+				colSums[x] = s - int32(remRow[x])
+			}
+		default:
+			for x := 0; x < width; x++ {
+				dstRow[x] = uint8((uint64(uint32(colSums[x])) * recip) >> 32)
 			}
 		}
 	}
@@ -1465,8 +1802,52 @@ func paintRoundedRectWithin(target draw.Image, rectangle Rect, radii CornerRadii
 }
 
 func paintRoundedRectWithinMode(target draw.Image, rectangle Rect, radii CornerRadii, fill color.NRGBA, bounds, shapeModeBounds image.Rectangle) {
-	if bounds.Empty() {
+	if bounds.Empty() || fill.A == 0 || rectangle.Width <= 0 || rectangle.Height <= 0 {
 		return
+	}
+	rightEdge := rectangle.X + rectangle.Width
+	_, isAlpha := target.(*image.Alpha)
+	if fill.A == 0xff && (isAlpha || bounds.Dx()*bounds.Dy()*2 > maxRoundedCoverageEntryBytes) &&
+		rectangle.X == math.Floor(rectangle.X) && rightEdge == math.Floor(rightEdge) {
+		topCapY := int(math.Ceil(rectangle.Y+math.Max(radii.TopLeft.Y, radii.TopRight.Y))) + 1
+		botCapY := int(math.Floor(rectangle.Y+rectangle.Height-math.Max(radii.BottomLeft.Y, radii.BottomRight.Y))) - 1
+		midY0 := max(bounds.Min.Y, topCapY)
+		midY1 := min(bounds.Max.Y, botCapY)
+		if midY1 > midY0+64 {
+			if midY0 > bounds.Min.Y {
+				topBounds := image.Rect(bounds.Min.X, bounds.Min.Y, bounds.Max.X, midY0)
+				rasterizer := roundedRectRasterizer(rectangle, radii, topBounds, shapeModeBounds, target.Bounds())
+				rasterizer.Draw(target, topBounds, image.NewUniform(fill), image.Point{})
+			}
+			midRect := image.Rect(int(rectangle.X), midY0, int(rightEdge), midY1).Intersect(bounds)
+			if !midRect.Empty() {
+				switch dst := target.(type) {
+				case *image.RGBA:
+					drawRGBAUniformOver(dst, midRect, fill)
+				case *image.Alpha:
+					if fill.A == 0xff {
+						w := midRect.Dx()
+						for y := midRect.Min.Y; y < midRect.Max.Y; y++ {
+							off := dst.PixOffset(midRect.Min.X, y)
+							row := dst.Pix[off : off+w]
+							for i := range row {
+								row[i] = 0xff
+							}
+						}
+					} else {
+						draw.Draw(dst, midRect, image.NewUniform(fill), image.Point{}, draw.Over)
+					}
+				default:
+					draw.Draw(target, midRect, image.NewUniform(fill), image.Point{}, draw.Over)
+				}
+			}
+			if midY1 < bounds.Max.Y {
+				botBounds := image.Rect(bounds.Min.X, midY1, bounds.Max.X, bounds.Max.Y)
+				rasterizer := roundedRectRasterizer(rectangle, radii, botBounds, shapeModeBounds, target.Bounds())
+				rasterizer.Draw(target, botBounds, image.NewUniform(fill), image.Point{})
+			}
+			return
+		}
 	}
 	rasterizer := roundedRectRasterizer(rectangle, radii, bounds, shapeModeBounds, target.Bounds())
 	rasterizer.Draw(target, bounds, image.NewUniform(fill), image.Point{})

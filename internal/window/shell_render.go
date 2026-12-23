@@ -252,11 +252,7 @@ func (shell *graphiteShell) composeAtScale(pageCanvas *image.RGBA, page *browser
 	fillRect(canvas, windowBounds, graphitePalette.ink)
 	content := scaleImageRectangle(layout.content, scale)
 	if pageCanvas != nil && !content.Empty() {
-		if pageCanvas.Bounds().Size() == content.Size() {
-			draw.Draw(canvas, content, pageCanvas, pageCanvas.Bounds().Min, draw.Src)
-		} else {
-			xdraw.CatmullRom.Scale(canvas, content, pageCanvas, pageCanvas.Bounds(), draw.Src, nil)
-		}
+		draw.Draw(canvas, content, pageCanvas, pageCanvas.Bounds().Min, draw.Src)
 	}
 	if err := shell.drawScaledPageOverlays(canvas, layout, page, scale); err != nil {
 		return nil, err
@@ -521,11 +517,11 @@ func (shell *graphiteShell) interactionOverlayPaintBounds(layout shellLayout, pa
 	if state == nil {
 		return image.Rectangle{}
 	}
-	focus := state.focusTarget
-	if focus.Node == 0 {
-		if active, ok := page.ActiveElementHandle(); ok {
-			focus = active
-		}
+	focus := browser.NodeHandle{}
+	if active, ok := page.ActiveElementHandle(); ok {
+		focus = active
+	} else {
+		focus = state.focusTarget
 	}
 	if focus.Node == 0 {
 		return image.Rectangle{}
@@ -703,11 +699,11 @@ func (shell *graphiteShell) drawInteractionOverlay(canvas *image.RGBA, layout sh
 	if state == nil {
 		return nil
 	}
-	focus := state.focusTarget
-	if focus.Node == 0 {
-		if active, ok := page.ActiveElementHandle(); ok {
-			focus = active
-		}
+	focus := browser.NodeHandle{}
+	if active, ok := page.ActiveElementHandle(); ok {
+		focus = active
+	} else {
+		focus = state.focusTarget
 	}
 	if focus.Node == 0 {
 		return nil
@@ -727,6 +723,24 @@ func (shell *graphiteShell) drawInteractionOverlay(canvas *image.RGBA, layout sh
 		layout.content.Min.Y+int(math.Round(geometry.Rect.Y+geometry.Rect.Height)),
 	).Intersect(layout.content)
 	if control.Empty() {
+		return nil
+	}
+	if presentation.ContentEditable {
+		if !presentation.CaretKnown {
+			return nil
+		}
+		caretX := layout.content.Min.X + int(math.Round(presentation.CaretX))
+		caretTop := layout.content.Min.Y + int(math.Round(presentation.CaretY))
+		caretHeight := maxInt(10, int(math.Round(presentation.CaretHeight)))
+		caret := image.Rect(caretX, caretTop, caretX+2, caretTop+caretHeight).Intersect(control)
+		if caret.Empty() {
+			caret = image.Rect(control.Min.X+1, control.Min.Y+1, minInt(control.Max.X, control.Min.X+3), minInt(control.Max.Y-1, control.Min.Y+1+caretHeight))
+		}
+		caretColor := presentation.CaretColor
+		if caretColor.A == 0 {
+			caretColor = graphitePalette.pearl
+		}
+		fillRect(canvas, caret, caretColor)
 		return nil
 	}
 	inner := control.Inset(4)

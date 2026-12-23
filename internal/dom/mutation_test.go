@@ -98,6 +98,29 @@ func TestConvenienceMutationsUseOneStableAtomicPath(t *testing.T) {
 		t.Fatal("replaceWith did not detach its receiver")
 	}
 
+	fragmentID, err := document.CreateDocumentFragment()
+	if err != nil {
+		t.Fatalf("CreateDocumentFragment: %v", err)
+	}
+	fragmentTextID, _ := document.CreateTextNode("fragment text")
+	fragmentElementID, _ := document.CreateElement("em")
+	if err := document.AppendNode(fragmentID, fragmentTextID); err != nil {
+		t.Fatalf("append fragment text: %v", err)
+	}
+	if err := document.AppendNode(fragmentID, fragmentElementID); err != nil {
+		t.Fatalf("append fragment element: %v", err)
+	}
+	if err := document.Mutate(secondID, MutationReplaceWith, []NodeID{fragmentID}); err != nil {
+		t.Fatalf("replaceWith fragment: %v", err)
+	}
+	want = []NodeID{fourthID, fragmentTextID, fragmentElementID, thirdID}
+	if got, _ := document.ChildNodes(bodyID, false); !equalNodeIDs(got, want) {
+		t.Fatalf("children after replaceWith fragment = %v, want %v", got, want)
+	}
+	if got, _ := document.ChildNodes(fragmentID, false); len(got) != 0 {
+		t.Fatalf("inserted fragment retained children = %v", got)
+	}
+
 	if err := document.Mutate(bodyID, MutationReplaceChildren, []NodeID{firstID}); err != nil {
 		t.Fatalf("replaceChildren: %v", err)
 	}

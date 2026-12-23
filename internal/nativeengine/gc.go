@@ -314,8 +314,8 @@ func (realm *Realm) evacuateEventListenersLocked(store *memory.Store, owner owne
 	var connectedRoots []memory.Ref
 	seenConnected := make(map[eventTargetID]struct{})
 	for key, registered := range realm.listeners {
-		if key.Target.Window {
-			// Window listeners live for the Realm and retain their callbacks.
+		if key.Target.isHostObject() {
+			// Window and visualViewport listeners live for the Realm and retain their callbacks.
 			continue
 		}
 		wrapper, found := byTarget[key.Target]

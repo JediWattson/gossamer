@@ -113,6 +113,22 @@ func runDOMMutationAndExceptionParity(t *testing.T, engine browser.Engine, colle
   if (root.textContent !== "done" || strong.parentNode !== null) {
     throw new Error("remove failed");
   }
+
+  const typed = document.createTextNode(":settings: > :you:");
+  root.replaceChildren(typed);
+  const replacementFragment = document.createDocumentFragment();
+  const chip = document.createElement("span");
+  chip.setAttribute("data-omni-source", ":settings: > :you:");
+  chip.textContent = "You";
+  replacementFragment.appendChild(chip);
+  replacementFragment.appendChild(document.createTextNode("tail"));
+  typed.replaceWith(replacementFragment);
+  if (root.firstChild !== chip || root.childNodes.length !== 2 ||
+      root.textContent !== "Youtail" || replacementFragment.childNodes.length !== 0) {
+    throw new Error("replaceWith did not splice a DocumentFragment");
+  }
+  root.replaceChildren("done", strong);
+  strong.remove();
   globalThis.__heldMutationNode = strong;
 })();
 `)

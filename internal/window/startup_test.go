@@ -184,3 +184,57 @@ func (backend *navigationWaitBackend) NextEvent(ctx context.Context) (Event, err
 		return Event{Kind: EventNone}, nil
 	}
 }
+
+type framePacedStartupBackend struct {
+	*navigationWaitBackend
+	sawFirstContentBeforeTrailingTask bool
+	trailingTaskRan                   bool
+}
+
+func (*framePacedStartupBackend) FramePacedPresentation() bool { return true }
+
+func TestFramePacedBackendPresentsCompletedNavigationBeforeQueuedBackgroundTasks(t *testing.T) {
+	t.Parallel()
+
+	browserRuntime, err := browser.NewWithEngine(fake.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browserRuntime.Close()
+
+	page, err := browserRuntime.NewBlankPage(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := shellTestLoader{document: `<html><head><title>Ready</title></head><body>content</body></html>`}
+	page.SetNavigationLoader(client)
+	if _, err := page.Navigate(context.Background(), "https://startup.gossamer.test/", client); err != nil {
+		t.Fatal(err)
+	}
+
+	paced := &framePacedStartupBackend{
+		navigationWaitBackend: &navigationWaitBackend{MemoryBackend: NewMemoryBackend(), page: page},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := RunBrowser(ctx, page, paced, ShellConfig{
+		Loader: client,
+		Startup: func(p *browser.Page, obs StartupObservation) error {
+			if obs.Milestone == StartupNavigationComplete {
+				_, _ = p.Realm.EnqueueTask(func(*browserruntime.TaskContext) error {
+					paced.trailingTaskRan = true
+					return nil
+				})
+			}
+			if obs.Milestone == StartupFirstContentPresent && !paced.trailingTaskRan {
+				paced.sawFirstContentBeforeTrailingTask = true
+			}
+			return nil
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !paced.sawFirstContentBeforeTrailingTask {
+		t.Fatal("FramePacedBackend waited for trailing background task before presenting first content frame")
+	}
+}

@@ -389,9 +389,23 @@ func (clone *layoutPaintClone) patchInlineFragment(fragment *InlineFragment) {
 	if fragment == nil {
 		return
 	}
-	if fragment.Kind == TextFragmentKind {
+	switch fragment.Kind {
+	case TextFragmentKind:
 		clone.patchTextFragment(&fragment.Text)
+	case ImageFragmentKind:
+		clone.patchImageFragment(&fragment.Image)
 	}
+}
+
+func (clone *layoutPaintClone) patchImageFragment(fragment *ImageFragment) {
+	if fragment == nil {
+		return
+	}
+	style, ok := clone.styleFor(fragment.Node, computed.PseudoElementNone, computedStyle{})
+	if !ok {
+		return
+	}
+	fragment.pointerEventsNone = style.PointerEvents() == pointerEventsNone || style.Visibility() != visibilityVisible
 }
 
 func (clone *layoutPaintClone) patchTextFragment(fragment *TextFragment) {
@@ -399,6 +413,9 @@ func (clone *layoutPaintClone) patchTextFragment(fragment *TextFragment) {
 		return
 	}
 	style, ok := clone.styleFor(fragment.Node, fragment.Pseudo, computedStyle{})
+	if !ok && fragment.Node != nil && fragment.Node.Type == dom.TextNode {
+		style, ok = clone.styleFor(fragment.Node.Parent, fragment.Pseudo, computedStyle{})
+	}
 	if !ok {
 		return
 	}
@@ -406,6 +423,8 @@ func (clone *layoutPaintClone) patchTextFragment(fragment *TextFragment) {
 	value.A = uint8(math.Round(float64(value.A) * fragment.paintOpacity))
 	fragment.Color = value
 	fragment.Underline = style.Underline()
+	fragment.Visible = style.Visibility() == visibilityVisible
+	fragment.pointerEventsNone = style.PointerEvents() == pointerEventsNone || style.Visibility() != visibilityVisible
 }
 
 func (clone *layoutPaintClone) patchBorderPaint(paint *boxPaintRect) {
@@ -553,7 +572,7 @@ func composedDamageParent(node *dom.Node) *dom.Node {
 func nodeDamageTouchesSubtree(nodeDamage computed.NodeStyleDamage) bool {
 	for _, property := range nodeDamage.Properties {
 		switch property {
-		case "rotate", "scale", "text-decoration-line", "transform", "transform-origin", "translate":
+		case "opacity", "pointer-events", "rotate", "scale", "text-decoration-line", "transform", "transform-origin", "translate", "visibility":
 			return true
 		}
 	}

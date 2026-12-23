@@ -1994,9 +1994,9 @@ func compositeAlphaMask(bitmap *image.RGBA, mask *image.Alpha, col color.NRGBA, 
 				outA = (srcA*dstA + 127) / 255
 			case "source-atop":
 				inv := 255 - srcA
-				outR = (srcR*dstA+dstR*inv+127)/255
-				outG = (srcG*dstA+dstG*inv+127)/255
-				outB = (srcB*dstA+dstB*inv+127)/255
+				outR = (srcR*dstA + dstR*inv + 127) / 255
+				outG = (srcG*dstA + dstG*inv + 127) / 255
+				outB = (srcB*dstA + dstB*inv + 127) / 255
 				outA = dstA
 			case "lighter":
 				outR = min(255, srcR+dstR)

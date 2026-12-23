@@ -1371,3 +1371,43 @@ func roundedScrollProjection(base *Frame, content *dom.Node, clip Rect, offset f
 	}
 	return TransformDisplayList(&copyFrame, map[*dom.Node]VisualTransform{content: {OffsetY: offset, HasClip: true, Clip: clip}})
 }
+
+func TestFrameRasterizerIncrementalInsideIdentityTransformAndOuterShadowedSurface(t *testing.T) {
+	t.Parallel()
+
+	sidebar := dom.NewElement("aside")
+	surface := dom.NewElement("main")
+	scroller := dom.NewElement("div")
+	content := dom.NewElement("section")
+	viewport := Viewport{Width: 320, Height: 200}
+	surfaceRect := Rect{X: 80, Y: 0, Width: 240, Height: 200}
+	radii := CornerRadii{
+		TopLeft: CornerRadius{X: 12, Y: 12}, TopRight: CornerRadius{X: 12, Y: 12},
+		BottomRight: CornerRadius{X: 12, Y: 12}, BottomLeft: CornerRadius{X: 12, Y: 12},
+	}
+	base := &Frame{
+		Viewport:      viewport,
+		paintArtifact: newPaintArtifactID(),
+		DisplayList: DisplayList{
+			Viewport: viewport,
+			Commands: []Command{
+				{Kind: FillRectCommand, Rect: Rect{Width: 320, Height: 200}, Color: color.NRGBA{R: 8, G: 10, B: 14, A: 255}},
+				{Kind: FillRectCommand, Node: sidebar, Rect: Rect{X: 8, Y: 8, Width: 64, Height: 184}, Radii: radii, Color: color.NRGBA{R: 22, G: 26, B: 34, A: 255}},
+				{Kind: BeginTransformCommand, Node: surface, Transform: AffineTransform{A: 1, D: 1}},
+				{Kind: DrawBoxShadowCommand, Node: surface, Rect: surfaceRect, Radii: radii, Color: color.NRGBA{A: 160}, ShadowBlur: 16},
+				{Kind: FillRectCommand, Node: surface, Rect: surfaceRect, Radii: radii, Color: color.NRGBA{R: 16, G: 18, B: 24, A: 255}},
+				{Kind: BeginClipCommand, Node: surface, Rect: surfaceRect, Radii: radii},
+				{Kind: BeginClipCommand, Node: scroller, Rect: surfaceRect},
+				{Kind: FillRectCommand, Node: content, Rect: Rect{X: 120, Y: 30, Width: 160, Height: 40}, Color: color.NRGBA{R: 50, G: 90, B: 150, A: 255}},
+				{Kind: FillRectCommand, Node: content, Rect: Rect{X: 120, Y: 90, Width: 160, Height: 40}, Color: color.NRGBA{R: 80, G: 130, B: 90, A: 255}},
+				{Kind: EndClipCommand, Node: scroller},
+				{Kind: EndClipCommand, Node: surface},
+				{Kind: EndTransformCommand, Node: surface},
+			},
+		},
+	}
+
+	oldFrame := TransformDisplayList(base, map[*dom.Node]VisualTransform{content: {}})
+	newFrame := TransformDisplayList(base, map[*dom.Node]VisualTransform{content: {OffsetY: -12}})
+	assertRasterUpdateParity(t, oldFrame, newFrame, 2, true, "")
+}

@@ -379,11 +379,15 @@ func (realm *Realm) newVisualViewport(context *browserruntime.TaskContext) (memo
 			return memory.Ref{}, err
 		}
 	}
-	noop, err := realm.newNativeFunction(context, "addEventListener", 2, nativeMediaQueryNoop)
+	addListener, err := realm.newNativeFunction(context, "addEventListener", 2, nativeEventTargetAdd)
 	if err != nil {
 		return memory.Ref{}, err
 	}
-	dispatch, err := realm.newNativeFunction(context, "dispatchEvent", 1, nativeMediaQueryDispatch)
+	removeListener, err := realm.newNativeFunction(context, "removeEventListener", 2, nativeEventTargetRemove)
+	if err != nil {
+		return memory.Ref{}, err
+	}
+	dispatch, err := realm.newNativeFunction(context, "dispatchEvent", 1, nativeEventTargetDispatch)
 	if err != nil {
 		return memory.Ref{}, err
 	}
@@ -395,8 +399,8 @@ func (realm *Realm) newVisualViewport(context *browserruntime.TaskContext) (memo
 		{"onresize", memory.NullValue(), true},
 		{"onscroll", memory.NullValue(), true},
 		{"onscrollend", memory.NullValue(), true},
-		{"addEventListener", memory.RefValue(noop), false},
-		{"removeEventListener", memory.RefValue(noop), false},
+		{"addEventListener", memory.RefValue(addListener), false},
+		{"removeEventListener", memory.RefValue(removeListener), false},
 		{"dispatchEvent", memory.RefValue(dispatch), false},
 	} {
 		if err := defineData(context, object, prop.name, prop.value, prop.write, true, true); err != nil {

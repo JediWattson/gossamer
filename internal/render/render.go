@@ -1486,7 +1486,7 @@ func (rasterizer *FrameRasterizer) Close() error {
 	rasterizer.scrollBaseScale = 0
 	rasterizer.scrollBaseStart = 0
 	rasterizer.scrollOverlay = retainedOverlayIdentity{}
-	rasterizer.overlayPaint.clear()
+	rasterizer.overlayPaint.clearAll()
 	rasterizer.closeOverlayWorkersLocked()
 	if fonts != nil {
 		return fonts.Close()

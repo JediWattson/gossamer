@@ -85,3 +85,62 @@ func TestHitTestPointerEventsNonePassthroughAndAutoOverride(t *testing.T) {
 		t.Fatalf("HitTestVisual(130, 18) on pointer-events:auto child = %#v, want #pill", visualPill)
 	}
 }
+
+func TestHitTestVisibilityHiddenPassthroughVisibleChildAndInertSubtree(t *testing.T) {
+	t.Parallel()
+
+	document, err := htmlparser.Parse(strings.NewReader(`
+		<html><body style="margin:0;position:relative">
+			<div id="chat" style="position:fixed;inset:0;width:240px;height:120px">chat message</div>
+			<main id="drawer" style="position:fixed;inset:0;width:240px;height:120px;visibility:hidden">
+				hidden places row
+				<button id="visible-badge" style="position:absolute;left:140px;top:10px;width:70px;height:24px;visibility:visible">badge</button>
+			</main>
+			<section id="inert-modal" inert style="position:fixed;left:0;top:60px;width:240px;height:60px">
+				inert text
+				<button id="inert-btn" style="position:absolute;left:10px;top:10px;width:80px;height:30px">cannot click</button>
+			</section>
+		</body></html>
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := render.Render(document, render.Viewport{Width: 240, Height: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantChat := findStaticPageElementByID(document, "chat")
+	wantBadge := findStaticPageElementByID(document, "visible-badge")
+
+	normalizeElement := func(node *dom.Node) *dom.Node {
+		for node != nil && node.Type != dom.ElementNode {
+			node = node.Parent
+		}
+		return node
+	}
+
+	// Point under visibility:hidden #drawer (including its hidden text) passes through to #chat.
+	if got := normalizeElement(render.HitTest(frame, 20, 12)); got != wantChat {
+		t.Fatalf("HitTest(20, 12) through visibility:hidden drawer = %#v, want #chat", got)
+	}
+	if got := normalizeElement(render.HitTestVisual(frame, 20, 12, nil)); got != wantChat {
+		t.Fatalf("HitTestVisual(20, 12) through visibility:hidden drawer = %#v, want #chat", got)
+	}
+
+	// Explicit visibility:visible descendant inside visibility:hidden parent still hits.
+	if got := normalizeElement(render.HitTest(frame, 160, 20)); got != wantBadge {
+		t.Fatalf("HitTest(160, 20) on visibility:visible child = %#v, want #visible-badge", got)
+	}
+	if got := normalizeElement(render.HitTestVisual(frame, 160, 20, nil)); got != wantBadge {
+		t.Fatalf("HitTestVisual(160, 20) on visibility:visible child = %#v, want #visible-badge", got)
+	}
+
+	// Inert subtree (both text and button) passes through to #chat.
+	if got := normalizeElement(render.HitTest(frame, 30, 80)); got != wantChat {
+		t.Fatalf("HitTest(30, 80) through [inert] modal = %#v, want #chat", got)
+	}
+	if got := normalizeElement(render.HitTestVisual(frame, 30, 80, nil)); got != wantChat {
+		t.Fatalf("HitTestVisual(30, 80) through [inert] modal = %#v, want #chat", got)
+	}
+}

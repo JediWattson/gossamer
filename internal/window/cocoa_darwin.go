@@ -22,6 +22,8 @@ type cocoaBackend struct {
 	window *C.gossamer_cocoa_window
 }
 
+func (*cocoaBackend) FramePacedPresentation() bool { return true }
+
 func (backend *cocoaBackend) UpdateAccessibility(snapshot AccessibilitySnapshot) error {
 	if backend == nil || backend.window == nil {
 		return fmt.Errorf("window: Cocoa backend is not open")

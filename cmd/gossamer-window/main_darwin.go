@@ -203,6 +203,8 @@ type scrollProfileBackend struct {
 	nextAt    time.Time
 }
 
+func (*scrollProfileBackend) FramePacedPresentation() bool { return true }
+
 func (backend *scrollProfileBackend) Open(config window.Config) error {
 	backend.width, backend.height = config.Width, config.Height
 	return backend.MemoryBackend.Open(config)

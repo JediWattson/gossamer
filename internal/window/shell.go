@@ -642,14 +642,18 @@ func (shell *graphiteShell) handleEvent(
 				}
 				if state.hoverTarget != hover {
 					state.hoverTarget = hover
-					shell.revision++
+					if shell.inspectorOpen {
+						shell.revision++
+					}
 				}
 			}
 			return false, translated, false, nil
 		}
 		if event.Kind == EventPointerMove && state.hoverTarget.Node != dom.InvalidNodeID {
 			state.hoverTarget = browser.NodeHandle{}
-			shell.revision++
+			if shell.inspectorOpen {
+				shell.revision++
+			}
 		}
 		if event.Kind == EventPointerDown || event.Kind == EventPointerUp {
 			state.pressed = false

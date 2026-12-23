@@ -707,6 +707,47 @@ const (
 	PointerEventsNone
 )
 
+type Cursor uint8
+
+const (
+	CursorAuto Cursor = iota
+	CursorDefault
+	CursorNone
+	CursorContextMenu
+	CursorHelp
+	CursorPointer
+	CursorProgress
+	CursorWait
+	CursorCell
+	CursorCrosshair
+	CursorText
+	CursorVerticalText
+	CursorAlias
+	CursorCopy
+	CursorMove
+	CursorNoDrop
+	CursorNotAllowed
+	CursorGrab
+	CursorGrabbing
+	CursorEResize
+	CursorNResize
+	CursorNEResize
+	CursorNWResize
+	CursorSResize
+	CursorSEResize
+	CursorSWResize
+	CursorWResize
+	CursorEWResize
+	CursorNSResize
+	CursorNESWResize
+	CursorNWSEResize
+	CursorColResize
+	CursorRowResize
+	CursorAllScroll
+	CursorZoomIn
+	CursorZoomOut
+)
+
 type WhiteSpaceMode uint8
 
 const (
@@ -722,107 +763,108 @@ const (
 // inheritance, and computed-value resolution for one DOM node. Snapshot
 // lookups return it by value, so callers cannot mutate stored styles.
 type ComputedStyle struct {
-	display           DisplayMode
-	direction         Direction
-	writingMode       WritingMode
-	textOrientation   TextOrientation
-	borderCollapse    BorderCollapse
-	borderSpacing     BorderSpacing
-	captionSide       CaptionSide
-	emptyCells        EmptyCells
-	tableLayout       TableLayout
-	flexDirection     FlexDirection
-	justifyContent    JustifyContent
-	justifyContentOvf OverflowAlignment
-	justifyItems      AlignItems
-	justifyItemsOvf   OverflowAlignment
-	justifySelf       AlignItems
-	justifySelfOvf    OverflowAlignment
-	alignItems        AlignItems
-	alignItemsOvf     OverflowAlignment
-	alignContent      JustifyContent
-	alignContentOvf   OverflowAlignment
-	alignSelf         AlignItems
-	alignSelfOvf      OverflowAlignment
-	rowGap            Length
-	columnGap         Length
-	rowGapNormal      bool
-	columnGapNormal   bool
-	content           ContentValue
-	flexGrow          float64
-	flexShrink        float64
-	flexBasis         Length
-	order             int
-	gridAutoColumns   GridTrackList
-	gridAutoFlow      GridAutoFlow
-	gridAutoRows      GridTrackList
-	gridColumnEnd     GridLine
-	gridColumnStart   GridLine
-	gridRowEnd        GridLine
-	gridRowStart      GridLine
-	gridTemplateAreas GridTemplateAreas
-	gridTemplateCols  GridTrackList
-	gridTemplateRows  GridTrackList
-	color             color.NRGBA
+	display            DisplayMode
+	direction          Direction
+	writingMode        WritingMode
+	textOrientation    TextOrientation
+	borderCollapse     BorderCollapse
+	borderSpacing      BorderSpacing
+	captionSide        CaptionSide
+	emptyCells         EmptyCells
+	tableLayout        TableLayout
+	flexDirection      FlexDirection
+	justifyContent     JustifyContent
+	justifyContentOvf  OverflowAlignment
+	justifyItems       AlignItems
+	justifyItemsOvf    OverflowAlignment
+	justifySelf        AlignItems
+	justifySelfOvf     OverflowAlignment
+	alignItems         AlignItems
+	alignItemsOvf      OverflowAlignment
+	alignContent       JustifyContent
+	alignContentOvf    OverflowAlignment
+	alignSelf          AlignItems
+	alignSelfOvf       OverflowAlignment
+	rowGap             Length
+	columnGap          Length
+	rowGapNormal       bool
+	columnGapNormal    bool
+	content            ContentValue
+	flexGrow           float64
+	flexShrink         float64
+	flexBasis          Length
+	order              int
+	gridAutoColumns    GridTrackList
+	gridAutoFlow       GridAutoFlow
+	gridAutoRows       GridTrackList
+	gridColumnEnd      GridLine
+	gridColumnStart    GridLine
+	gridRowEnd         GridLine
+	gridRowStart       GridLine
+	gridTemplateAreas  GridTemplateAreas
+	gridTemplateCols   GridTrackList
+	gridTemplateRows   GridTrackList
+	color              color.NRGBA
 	background         computedColorValue
 	backgroundImages   BackgroundImageList
 	backgroundPosition BackgroundPositionList
 	backgroundRepeat   BackgroundRepeatList
 	backgroundSize     BackgroundSizeList
-	boxShadows        BoxShadowList
-	fontSize          float64
-	fontFamily        FontFamily
-	fontFamilyValue   string
-	fontWeightValue   int
-	fontStyle         FontStyle
-	lineHeight        LineHeight
-	textDecoration    TextDecorationLine
-	ancestorUnderline bool
-	underline         bool
-	textAlign         TextAlignment
-	verticalAlign     VerticalAlignment
-	listStyleType     ListStyleType
-	opacity           float64
-	translate         TranslateValue
-	rotate            RotateValue
-	scale             ScaleValue
-	transforms        TransformList
-	transformOrigin   TransformOrigin
-	objectFit         ObjectFit
-	objectPosition    ObjectPosition
-	overflowX         OverflowMode
-	overflowY         OverflowMode
-	position          PositionMode
-	top               Length
-	right             Length
-	bottom            Length
-	left              Length
-	zIndex            ZIndex
-	boxSizing         BoxSizing
-	aspectRatio       AspectRatio
-	visibility        Visibility
-	pointerEvents     PointerEvents
-	whiteSpace        WhiteSpaceMode
-	width             Length
-	height            Length
-	minHeight         Length
-	maxHeight         Length
-	minWidth          Length
-	maxWidth          Length
-	paddingTop        Length
-	paddingRight      Length
-	paddingBottom     Length
-	paddingLeft       Length
-	borderTop         BorderSide
-	borderRight       BorderSide
-	borderBottom      BorderSide
-	borderLeft        BorderSide
-	borderRadii       borderRadii
-	marginTop         Length
-	marginRight       Length
-	marginBottom      Length
-	marginLeft        Length
-	customProperties  css.CustomProperties
+	boxShadows         BoxShadowList
+	fontSize           float64
+	fontFamily         FontFamily
+	fontFamilyValue    string
+	fontWeightValue    int
+	fontStyle          FontStyle
+	lineHeight         LineHeight
+	textDecoration     TextDecorationLine
+	ancestorUnderline  bool
+	underline          bool
+	textAlign          TextAlignment
+	verticalAlign      VerticalAlignment
+	listStyleType      ListStyleType
+	opacity            float64
+	translate          TranslateValue
+	rotate             RotateValue
+	scale              ScaleValue
+	transforms         TransformList
+	transformOrigin    TransformOrigin
+	objectFit          ObjectFit
+	objectPosition     ObjectPosition
+	overflowX          OverflowMode
+	overflowY          OverflowMode
+	position           PositionMode
+	top                Length
+	right              Length
+	bottom             Length
+	left               Length
+	zIndex             ZIndex
+	boxSizing          BoxSizing
+	aspectRatio        AspectRatio
+	visibility         Visibility
+	pointerEvents      PointerEvents
+	cursor             Cursor
+	whiteSpace         WhiteSpaceMode
+	width              Length
+	height             Length
+	minHeight          Length
+	maxHeight          Length
+	minWidth           Length
+	maxWidth           Length
+	paddingTop         Length
+	paddingRight       Length
+	paddingBottom      Length
+	paddingLeft        Length
+	borderTop          BorderSide
+	borderRight        BorderSide
+	borderBottom       BorderSide
+	borderLeft         BorderSide
+	borderRadii        borderRadii
+	marginTop          Length
+	marginRight        Length
+	marginBottom       Length
+	marginLeft         Length
+	customProperties   css.CustomProperties
 }
 
 type computedStyle = ComputedStyle
@@ -1002,6 +1044,7 @@ func (computed ComputedStyle) BoxSizing() BoxSizing                   { return c
 func (computed ComputedStyle) AspectRatio() AspectRatio               { return computed.aspectRatio }
 func (computed ComputedStyle) Visibility() Visibility                 { return computed.visibility }
 func (computed ComputedStyle) PointerEvents() PointerEvents           { return computed.pointerEvents }
+func (computed ComputedStyle) Cursor() Cursor                         { return computed.cursor }
 func (computed ComputedStyle) WhiteSpace() WhiteSpaceMode             { return computed.whiteSpace }
 func (computed ComputedStyle) Width() Length                          { return computed.width }
 func (computed ComputedStyle) Height() Length                         { return computed.height }
@@ -1710,7 +1753,7 @@ ul { list-style-type:disc }
 ol { list-style-type:decimal }
 blockquote { margin-top:1em; margin-right:40px; margin-bottom:1em; margin-left:40px }
 dd { margin-left:40px }
-a[href] { color:#0000ee; text-decoration-line:underline }
+a[href] { color:#0000ee; text-decoration-line:underline; cursor:pointer }
 strong, b { font-weight:700 }
 input[type=hidden i] { display:none }
 `)
@@ -1922,19 +1965,25 @@ func applyCascade(style *computedStyle, explanations map[string]PropertyExplanat
 		return recorded
 	}
 
+	var shorthandCache [2]shorthandEvalCache
+	shorthandSlot := 0
+	evalCtx := cascadeEvalContext{shorthands: &shorthandCache, nextSlot: &shorthandSlot}
+
 	for index := range earlyPropertyDefinitions {
 		definition := earlyPropertyDefinitions[index]
 		if candidates, ok := candidatesByTarget[definition.name]; ok {
-			applyDeclarationCandidates(style, explanations, parent, candidates, viewport)
+			applyDeclarationCandidates(style, explanations, parent, candidates, viewport, evalCtx)
 			delete(candidatesByTarget, definition.name)
 		}
 	}
+	// Clear shorthand cache after early properties (font-size / writing-mode / direction) settle.
+	shorthandCache = [2]shorthandEvalCache{}
 	if remapLogicalCandidates(style, candidatesByTarget) {
 		sortCascadeCandidates(candidatesByTarget)
 	}
 	if len(candidatesByTarget) == 1 {
 		for _, candidates := range candidatesByTarget {
-			applyDeclarationCandidates(style, explanations, parent, candidates, viewport)
+			applyDeclarationCandidates(style, explanations, parent, candidates, viewport, evalCtx)
 		}
 		return recorded
 	}
@@ -1944,7 +1993,7 @@ func applyCascade(style *computedStyle, explanations map[string]PropertyExplanat
 	}
 	sort.Strings(targets)
 	for _, target := range targets {
-		applyDeclarationCandidates(style, explanations, parent, candidatesByTarget[target], viewport)
+		applyDeclarationCandidates(style, explanations, parent, candidatesByTarget[target], viewport, evalCtx)
 	}
 	return recorded
 }
@@ -2261,14 +2310,30 @@ func cssWideKeyword(source string) string {
 	return css.CSSWideKeyword(source)
 }
 
-func applyDeclarationCandidates(style *computedStyle, explanations map[string]PropertyExplanation, parent *styledNode, candidates []winningDeclaration, viewport Viewport) {
+type shorthandEvalCache struct {
+	valid       bool
+	isValidDecl bool
+	property    string
+	value       string
+	fontSize    float64
+	writingMode WritingMode
+	direction   Direction
+	result      computedStyle
+}
+
+type cascadeEvalContext struct {
+	shorthands *[2]shorthandEvalCache
+	nextSlot   *int
+}
+
+func applyDeclarationCandidates(style *computedStyle, explanations map[string]PropertyExplanation, parent *styledNode, candidates []winningDeclaration, viewport Viewport, evalCtx cascadeEvalContext) {
 	if len(candidates) == 0 {
 		return
 	}
-	explanations[candidates[0].target] = applyDeclarationCandidate(style, parent, candidates, 0, viewport)
+	explanations[candidates[0].target] = applyDeclarationCandidate(style, parent, candidates, 0, viewport, evalCtx)
 }
 
-func applyDeclarationCandidate(style *computedStyle, parent *styledNode, candidates []winningDeclaration, position int, viewport Viewport) PropertyExplanation {
+func applyDeclarationCandidate(style *computedStyle, parent *styledNode, candidates []winningDeclaration, position int, viewport Viewport, evalCtx cascadeEvalContext) PropertyExplanation {
 	candidate := candidates[position]
 	source := candidate.source()
 	resolved, ok := style.customProperties.Substitute(candidate.declaration.Value)
@@ -2280,9 +2345,9 @@ func applyDeclarationCandidate(style *computedStyle, parent *styledNode, candida
 
 	switch keyword := cssWideKeyword(resolved); keyword {
 	case "revert":
-		return applyRollbackCandidate(style, parent, candidates, position, viewport, source, ResolutionRevert, nextCandidateAfterRevert(candidates, position))
+		return applyRollbackCandidate(style, parent, candidates, position, viewport, source, ResolutionRevert, nextCandidateAfterRevert(candidates, position), evalCtx)
 	case "revert-layer":
-		return applyRollbackCandidate(style, parent, candidates, position, viewport, source, ResolutionRevertLayer, nextCandidateAfterRevertLayer(candidates, position))
+		return applyRollbackCandidate(style, parent, candidates, position, viewport, source, ResolutionRevertLayer, nextCandidateAfterRevertLayer(candidates, position), evalCtx)
 	case "inherit":
 		return applyCandidateCSSWideKeyword(style, parent, candidate, keyword, viewport, source, ResolutionInherited)
 	case "initial":
@@ -2293,6 +2358,52 @@ func applyDeclarationCandidate(style *computedStyle, parent *styledNode, candida
 
 	declaration := candidate.declaration
 	declaration.Value = resolved
+	if declaration.Property != candidate.target && declaration.Property != "font" && evalCtx.shorthands != nil {
+		for i := range evalCtx.shorthands {
+			entry := &evalCtx.shorthands[i]
+			if entry.valid &&
+				entry.property == declaration.Property &&
+				entry.value == declaration.Value &&
+				entry.fontSize == style.fontSize &&
+				entry.writingMode == style.writingMode &&
+				entry.direction == style.direction {
+				if !entry.isValidDecl {
+					return applyCandidateCSSWideKeyword(style, parent, candidate, "unset", viewport, source, ResolutionInvalidAtComputedValue)
+				}
+				copyComputedProperty(style, entry.result, candidate.target)
+				return PropertyExplanation{
+					Property: candidate.target, Resolution: ResolutionSpecified,
+					Controller: source, ValueSource: source,
+				}
+			}
+		}
+		validDecl := validCascadedDeclaration(declaration, viewport)
+		slot := *evalCtx.nextSlot & 1
+		*evalCtx.nextSlot = slot + 1
+		entry := &evalCtx.shorthands[slot]
+		entry.valid = true
+		entry.isValidDecl = validDecl
+		entry.property = declaration.Property
+		entry.value = declaration.Value
+		entry.fontSize = style.fontSize
+		entry.writingMode = style.writingMode
+		entry.direction = style.direction
+		if !validDecl {
+			return applyCandidateCSSWideKeyword(style, parent, candidate, "unset", viewport, source, ResolutionInvalidAtComputedValue)
+		}
+		entry.result = *style
+		applyDeclaration(&entry.result, declaration.Property, declaration.Value, propertyApplyContext{
+			parentFontSize:   parentFontSize(parent, viewport),
+			parentFontWeight: parentFontWeight(parent),
+			parentColor:      parentColor(parent, viewport),
+			viewport:         viewport,
+		})
+		copyComputedProperty(style, entry.result, candidate.target)
+		return PropertyExplanation{
+			Property: candidate.target, Resolution: ResolutionSpecified,
+			Controller: source, ValueSource: source,
+		}
+	}
 	if !validCascadedDeclaration(declaration, viewport) {
 		// A declaration containing var() participates in the cascade before its
 		// computed value is known. If substitution produces an invalid value, it
@@ -2329,10 +2440,11 @@ func applyRollbackCandidate(
 	controller PropertySource,
 	resolution ResolutionKind,
 	next int,
+	evalCtx cascadeEvalContext,
 ) PropertyExplanation {
 	var value PropertyExplanation
 	if next < len(candidates) {
-		value = applyDeclarationCandidate(style, parent, candidates, next, viewport)
+		value = applyDeclarationCandidate(style, parent, candidates, next, viewport, evalCtx)
 	} else {
 		value = applyCandidateCSSWideKeyword(style, parent, candidates[position], "unset", viewport, controller, ResolutionUnset)
 	}

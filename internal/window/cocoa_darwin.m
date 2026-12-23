@@ -65,6 +65,7 @@ struct gossamer_cocoa_window {
   GossamerWindowDelegate *delegate;
   int closed;
   int focus_change;
+  int cursor;
   int last_width;
   int last_height;
   double last_scale;
@@ -131,9 +132,38 @@ static void gossamer_draw_frame(CGContextRef context, CGRect bounds,
   CGContextDrawImage(context, bounds, image);
 }
 
+static NSCursor *gossamer_native_cursor(int cursor) {
+  switch (cursor) {
+  case 1: return [NSCursor pointingHandCursor];
+  case 2: return [NSCursor IBeamCursor];
+  case 3: return [NSCursor resizeLeftRightCursor];
+  case 4: return [NSCursor resizeUpDownCursor];
+  case 5: return [NSCursor openHandCursor];
+  case 6: return [NSCursor closedHandCursor];
+  case 7: return [NSCursor operationNotAllowedCursor];
+  case 8: return [NSCursor crosshairCursor];
+  case 9: return [NSCursor dragCopyCursor];
+  case 10: return [NSCursor dragLinkCursor];
+  case 11: return [NSCursor contextualMenuCursor];
+  default: return [NSCursor arrowCursor];
+  }
+}
+
 @implementation GossamerView
 - (BOOL)acceptsFirstResponder {
   return YES;
+}
+
+- (void)resetCursorRects {
+  [super resetCursorRects];
+  int cursor = _state != NULL ? _state->cursor : 0;
+  [self addCursorRect:[self bounds] cursor:gossamer_native_cursor(cursor)];
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+  (void)event;
+  int cursor = _state != NULL ? _state->cursor : 0;
+  [gossamer_native_cursor(cursor) set];
 }
 
 - (void)dealloc {
@@ -410,14 +440,10 @@ int gossamer_cocoa_set_cursor(gossamer_cocoa_window *state, int cursor,
       gossamer_set_error(error, @"native window is not open");
       return 0;
     }
-    NSCursor *native = [NSCursor arrowCursor];
-    switch (cursor) {
-    case 1: native = [NSCursor pointingHandCursor]; break;
-    case 2: native = [NSCursor IBeamCursor]; break;
-    case 3: native = [NSCursor resizeLeftRightCursor]; break;
-    case 4: native = [NSCursor resizeUpDownCursor]; break;
-    default: break;
-    }
+    state->cursor = cursor;
+    NSCursor *native = gossamer_native_cursor(cursor);
+    if (state->view != nil)
+      [state->window invalidateCursorRectsForView:state->view];
     [native set];
     return 1;
   }
@@ -621,22 +647,48 @@ int gossamer_cocoa_next_event(gossamer_cocoa_window *state,
     case NSEventTypeLeftMouseDragged:
     case NSEventTypeRightMouseDragged:
     case NSEventTypeOtherMouseDragged:
+      if ([native window] != state->window)
+        break;
       event->kind = GOSSAMER_EVENT_POINTER_MOVE;
       gossamer_event_location(state, native, event);
+      [NSApp sendEvent:native];
+      dispatched = YES;
+      for (int coalesced = 0; coalesced < 128; coalesced++) {
+        NSEvent *next = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                           untilDate:[NSDate distantPast]
+                                              inMode:NSDefaultRunLoopMode
+                                             dequeue:NO];
+        if (next == nil || [next type] != type ||
+            [next window] != state->window)
+          break;
+        next = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                  untilDate:[NSDate distantPast]
+                                     inMode:NSDefaultRunLoopMode
+                                    dequeue:YES];
+        gossamer_event_modifiers(next, event);
+        gossamer_event_location(state, next, event);
+        [NSApp sendEvent:next];
+      }
       break;
     case NSEventTypeLeftMouseDown:
     case NSEventTypeRightMouseDown:
     case NSEventTypeOtherMouseDown:
+      if ([native window] != state->window)
+        break;
       event->kind = GOSSAMER_EVENT_POINTER_DOWN;
       gossamer_event_location(state, native, event);
       break;
     case NSEventTypeLeftMouseUp:
     case NSEventTypeRightMouseUp:
     case NSEventTypeOtherMouseUp:
+      if ([native window] != state->window)
+        break;
       event->kind = GOSSAMER_EVENT_POINTER_UP;
       gossamer_event_location(state, native, event);
       break;
     case NSEventTypeScrollWheel:
+      if ([native window] != state->window)
+        break;
       event->kind = GOSSAMER_EVENT_SCROLL;
       gossamer_event_location(state, native, event);
       event->delta_x = -[native scrollingDeltaX];

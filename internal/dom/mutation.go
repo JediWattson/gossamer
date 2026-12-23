@@ -274,13 +274,17 @@ func (document *Document) removeChildLocked(parent, child *Node) error {
 }
 
 func (document *Document) resolveMutationNodesLocked(ids []NodeID) ([]*Node, error) {
-	nodes := make([]*Node, len(ids))
-	for index, id := range ids {
+	nodes := make([]*Node, 0, len(ids))
+	for _, id := range ids {
 		node, ok := document.store.resolveLocked(id)
 		if !ok {
 			return nil, fmt.Errorf("%w: %d", ErrUnknownNode, id)
 		}
-		nodes[index] = node
+		if node.Type == DocumentFragmentNode {
+			nodes = append(nodes, node.Children...)
+			continue
+		}
+		nodes = append(nodes, node)
 	}
 	return nodes, nil
 }

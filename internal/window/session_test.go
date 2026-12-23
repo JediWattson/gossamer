@@ -498,3 +498,217 @@ type windowDocumentLoader struct {
 func (stub windowDocumentLoader) Load(context.Context, string) (*loader.Response, error) {
 	return stub.response, nil
 }
+
+func TestRunUpdatesCursorFromComputedCSSAndInteractiveAncestors(t *testing.T) {
+	t.Parallel()
+
+	fakeEngine := fake.New()
+	browserRuntime, err := browser.NewWithEngine(fakeEngine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browserRuntime.Close()
+	location := mustWindowURL(t, "https://cursor.gossamer.test/")
+	page, err := browserRuntime.LoadPage(context.Background(), location.String(), windowDocumentLoader{response: &loader.Response{
+		URL: location, StatusCode: 200,
+		Body: io.NopCloser(strings.NewReader(`<!doctype html><html><head><style>
+			body { margin: 0; }
+			.place-row { display: block; width: 200px; height: 40px; cursor: pointer; }
+			.place-row h4 { margin: 0; height: 40px; }
+			.override { display: block; width: 200px; height: 40px; cursor: default; }
+			.grab { display: block; width: 200px; height: 40px; cursor: grab; }
+			.disabled { display: block; width: 200px; height: 40px; cursor: not-allowed; }
+			button { display: block; width: 200px; height: 40px; padding: 0; border: 0; }
+			button span { display: block; height: 40px; }
+			#hoverable { display: block; width: 200px; height: 40px; }
+			#hoverable:hover { cursor: pointer; }
+		</style></head><body>
+			<div class="place-row"><h4>General Chat</h4></div>
+			<div class="place-row"><span class="override">Reset</span></div>
+			<div class="grab">Drag</div>
+			<div class="disabled">Locked</div>
+			<button><span>Join</span></button>
+			<div id="hoverable">Hover me</div>
+		</body></html>`)),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := window.NewMemoryBackend(
+		window.Event{Kind: window.EventPointerMove, X: 50, Y: 20},  // h4 inside .place-row (cursor: pointer)
+		window.Event{Kind: window.EventPointerMove, X: 50, Y: 60},  // .override inside .place-row (cursor: default)
+		window.Event{Kind: window.EventPointerMove, X: 50, Y: 100}, // .grab (cursor: grab)
+		window.Event{Kind: window.EventPointerMove, X: 50, Y: 140}, // .disabled (cursor: not-allowed)
+		window.Event{Kind: window.EventPointerMove, X: 50, Y: 180}, // span inside button (interactive ancestor -> pointer)
+		window.Event{Kind: window.EventPointerMove, X: 50, Y: 220}, // #hoverable (default initially -> pointer on :hover frame)
+		window.Event{Kind: window.EventClose},
+	)
+	if err := window.Run(context.Background(), page, backend, "Cursor test"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := []window.Cursor{
+		window.CursorPointer,
+		window.CursorDefault,
+		window.CursorGrab,
+		window.CursorNotAllowed,
+		window.CursorPointer,
+		window.CursorDefault,
+		window.CursorPointer,
+	}
+	if got := backend.Cursors(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("backend cursors = %v, want %v", got, want)
+	}
+}
+
+func TestRunClickDispatchesOnCommonAncestor(t *testing.T) {
+	t.Parallel()
+
+	fakeEngine := fake.New()
+	rt, err := browser.NewWithEngine(fakeEngine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	location := mustWindowURL(t, "https://click.gossamer.test/")
+	page, err := rt.LoadPage(context.Background(), location.String(), windowDocumentLoader{response: &loader.Response{
+		URL: location, StatusCode: 200,
+		Body: io.NopCloser(strings.NewReader(`<!doctype html>
+		<style>
+			html, body { margin: 0; padding: 0; }
+			#row { display: block; width: 240px; height: 60px; }
+			#title { display: inline-block; width: 100px; height: 30px; }
+			#meta { display: inline-block; width: 100px; height: 30px; }
+			#outside { display: block; width: 240px; height: 60px; }
+		</style>
+		<div id="row"><span id="title">Title</span><span id="meta">Meta</span></div>
+		<div id="outside">Outside</div>`)),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	document := page.Document()
+	rowID, found := document.ElementByID("row")
+	if !found {
+		t.Fatal("missing #row")
+	}
+	rowHandle := browser.NodeHandle{Document: page.DocumentGeneration(), Node: rowID}
+	realm, ok := fakeEngine.LatestRealm()
+	if !ok {
+		t.Fatal("fake engine did not create a document realm")
+	}
+	rowClicks := 0
+	callback, err := realm.RegisterCallback(func(browser.Host) error {
+		rowClicks++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := realm.Bind(browser.InputClick, rowHandle, callback); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := window.NewMemoryBackend(
+		// Down on #title, up on sibling #meta inside #row -> LCA is #row.
+		window.Event{Kind: window.EventPointerDown, X: 20, Y: 15, Button: 0, Buttons: 1},
+		window.Event{Kind: window.EventPointerUp, X: 140, Y: 15, Button: 0},
+		// Down on #title, up on #row padding -> LCA is #row.
+		window.Event{Kind: window.EventPointerDown, X: 20, Y: 15, Button: 0, Buttons: 1},
+		window.Event{Kind: window.EventPointerUp, X: 220, Y: 50, Button: 0},
+		// Down inside #row, drag outside onto #outside -> LCA is <body>, not #row.
+		window.Event{Kind: window.EventPointerDown, X: 20, Y: 15, Button: 0, Buttons: 1},
+		window.Event{Kind: window.EventPointerUp, X: 20, Y: 90, Button: 0},
+		window.Event{Kind: window.EventClose},
+	)
+	if err := window.Run(context.Background(), page, backend, "Common ancestor click"); err != nil {
+		t.Fatal(err)
+	}
+	if rowClicks != 2 {
+		t.Fatalf("row click count = %d, want 2", rowClicks)
+	}
+}
+
+func TestRunContentEditableCursorFocusCaretAndTyping(t *testing.T) {
+	t.Parallel()
+
+	fakeEngine := fake.New()
+	rt, err := browser.NewWithEngine(fakeEngine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	location := mustWindowURL(t, "https://editor.gossamer.test/")
+	page, err := rt.LoadPage(context.Background(), location.String(), windowDocumentLoader{response: &loader.Response{
+		URL: location, StatusCode: 200,
+		Body: io.NopCloser(strings.NewReader(`<!doctype html>
+		<style>
+			html, body { margin: 0; padding: 0; font-size: 16px; }
+			#efchat-input { display: block; width: 320px; min-height: 28px; padding: 4px 8px; color: rgb(220, 225, 235); }
+		</style>
+		<div id="efchat-input" contenteditable role="textbox" tabindex="0"><br></div>`)),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	document := page.Document()
+	editorID, found := document.ElementByID("efchat-input")
+	if !found {
+		t.Fatal("missing #efchat-input")
+	}
+	editorHandle := browser.NodeHandle{Document: page.DocumentGeneration(), Node: editorID}
+	realm, ok := fakeEngine.LatestRealm()
+	if !ok {
+		t.Fatal("fake engine did not create a document realm")
+	}
+	inputEvents := 0
+	callback, err := realm.RegisterCallback(func(browser.Host) error {
+		inputEvents++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := realm.Bind(browser.InputInput, editorHandle, callback); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := window.NewMemoryBackend(
+		window.Event{Kind: window.EventPointerMove, X: 20, Y: 14},
+		window.Event{Kind: window.EventPointerDown, X: 20, Y: 14, Button: 0, Buttons: 1},
+		window.Event{Kind: window.EventPointerUp, X: 20, Y: 14, Button: 0},
+		window.Event{Kind: window.EventTextInput, Text: "hi 😀"},
+		window.Event{Kind: window.EventKeyDown, Key: "Backspace", Code: "Backspace"},
+		window.Event{Kind: window.EventTextInput, Text: "!"},
+		window.Event{Kind: window.EventClose},
+	)
+	if err := window.Run(context.Background(), page, backend, "ContentEditable test"); err != nil {
+		t.Fatal(err)
+	}
+
+	if cursors := backend.Cursors(); len(cursors) == 0 || cursors[0] != window.CursorText {
+		t.Fatalf("cursors = %v, want initial CursorText over contenteditable div", cursors)
+	}
+	if active, ok := page.ActiveElementHandle(); !ok || active != editorHandle {
+		t.Fatalf("activeElement = %#v (ok=%t), want %#v", active, ok, editorHandle)
+	}
+	text, err := document.TextContent(editorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "hi !" {
+		t.Fatalf("contenteditable text = %q, want %q", text, "hi !")
+	}
+	if inputEvents != 3 {
+		t.Fatalf("input event count = %d, want 3 (insert, backspace, insert)", inputEvents)
+	}
+	presentation, err := page.TextControlPresentation(editorHandle)
+	if err != nil {
+		t.Fatalf("TextControlPresentation: %v", err)
+	}
+	if !presentation.ContentEditable || !presentation.CaretKnown || presentation.CaretHeight <= 0 {
+		t.Fatalf("contenteditable presentation = %#v, want ContentEditable & CaretKnown", presentation)
+	}
+}

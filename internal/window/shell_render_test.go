@@ -214,3 +214,61 @@ func BenchmarkGraphiteRetinaChrome(b *testing.B) {
 		}
 	})
 }
+
+func TestGraphiteShellComposeAtScaleDoesNotStretchAndHoverSkipsClosedInspectorRevision(t *testing.T) {
+	t.Parallel()
+	page, closePage := newShellTestPage(t, shellTestLoader{document: `<!doctype html>
+		<style>
+			html, body { margin: 0; padding: 0; }
+			#a { display: block; width: 200px; height: 40px; }
+			#b { display: block; width: 200px; height: 40px; }
+		</style>
+		<div id="a">A</div><div id="b">B</div>`})
+	defer closePage()
+	shell, err := newGraphiteShell(page, ShellConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = shell.close() })
+	shell.initialWindowSize(page.Frame().Viewport)
+
+	// Hovering between page elements while the inspector is closed should not
+	// dirty shell.revision (which would trigger full-window shell recomposites).
+	state := &inputState{}
+	layout := shell.layout()
+	revBefore := shell.revision
+	for _, y := range []float64{float64(layout.content.Min.Y) + 10, float64(layout.content.Min.Y) + 55} {
+		handled, _, _, handleErr := shell.handleEvent(context.Background(), page, Event{
+			Kind: EventPointerMove,
+			X:    float64(layout.content.Min.X) + 20,
+			Y:    y,
+		}, state)
+		if handleErr != nil {
+			t.Fatal(handleErr)
+		}
+		if handled {
+			t.Fatalf("content hover event unexpectedly consumed by shell")
+		}
+	}
+	if shell.revision != revBefore {
+		t.Fatalf("shell.revision changed from %d to %d while inspector closed", revBefore, shell.revision)
+	}
+
+	// Composing a smaller stale pageCanvas into a larger resized Retina content
+	// rect must anchor 1:1 at content.Min rather than stretching pixels.
+	const scale = 2.0
+	content := scaleImageRectangle(layout.content, scale)
+	staleCanvas := image.NewRGBA(image.Rect(0, 0, content.Dx()/2, content.Dy()/2))
+	marker := color.RGBA{R: 0xee, G: 0x22, B: 0x44, A: 0xff}
+	staleCanvas.SetRGBA(10, 10, marker)
+	composed, err := shell.composeAtScale(staleCanvas, page, scale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := composed.RGBAAt(content.Min.X+10, content.Min.Y+10); got != marker {
+		t.Fatalf("unscaled marker pixel at (%d,%d) = %v, want %v", content.Min.X+10, content.Min.Y+10, got, marker)
+	}
+	if got := composed.RGBAAt(content.Min.X+20, content.Min.Y+20); got == marker {
+		t.Fatalf("marker pixel was stretched to (%d,%d) = %v", content.Min.X+20, content.Min.Y+20, got)
+	}
+}
